@@ -105,9 +105,10 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   const latestBlocksRef = useRef<Block[]>(page.blocks);
   latestBlocksRef.current = page.blocks;
 
+  const actualScaleRef = useRef<number>(1);
   const renderScale = useMemo(() => {
     const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
-    return Math.max(1, zoom * dpr);
+    return Math.max(0.5, zoom * dpr);
   }, [zoom]);
 
   useEffect(() => {
@@ -117,6 +118,11 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     setRendering(true);
     setRenderError(null);
     renderSourcePageToCanvas(page.sourceId, page.sourcePageIndex, canvas, renderScale)
+      .then((usedScale) => {
+        if (!cancelled) {
+          actualScaleRef.current = usedScale;
+        }
+      })
       .catch((err: unknown) => {
         if (!cancelled) {
           setRenderError(err instanceof Error ? err.message : 'Không render được trang PDF.');
@@ -152,8 +158,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     if (!canvas) return '#ffffff';
     const ctx = canvas.getContext('2d');
     if (!ctx) return '#ffffff';
-    const cx = Math.max(0, Math.min(canvas.width - 1, Math.round(ptX * renderScale)));
-    const cy = Math.max(0, Math.min(canvas.height - 1, Math.round(ptY * renderScale)));
+    const sc = actualScaleRef.current || renderScale;
+    const cx = Math.max(0, Math.min(canvas.width - 1, Math.round(ptX * sc)));
+    const cy = Math.max(0, Math.min(canvas.height - 1, Math.round(ptY * sc)));
     try {
       const p = ctx.getImageData(cx, cy, 1, 1).data;
       return rgbToHex(p[0], p[1], p[2]);
@@ -167,13 +174,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     if (!canvas) return '#ffffff';
     const ctx = canvas.getContext('2d');
     if (!ctx) return '#ffffff';
+    const sc = actualScaleRef.current || renderScale;
     return sampleBorderBackgroundColor(
       ctx,
       {
-        x: r.x * renderScale,
-        y: r.y * renderScale,
-        width: r.width * renderScale,
-        height: r.height * renderScale,
+        x: r.x * sc,
+        y: r.y * sc,
+        width: r.width * sc,
+        height: r.height * sc,
       },
       canvas.width,
       canvas.height
@@ -563,7 +571,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   const visibleBlocks = [...page.blocks].sort((a, b) => a.zIndex - b.zIndex);
 
   return (
-    <div className="relative flex min-h-full items-start justify-center p-8">
+    <div className="relative flex min-h-full items-start justify-center p-3 sm:p-8">
       <div
         className="relative bg-white shadow-[0_1px_3px_rgba(15,23,42,0.12),0_12px_32px_rgba(15,23,42,0.08)]"
         style={{

@@ -89,7 +89,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     ).length;
 
   return (
-    <aside className="flex w-[288px] shrink-0 flex-col border-l border-slate-200 bg-white">
+    <aside className="flex h-full w-[288px] max-w-[90vw] shrink-0 flex-col border-l border-slate-200 bg-white">
       <div className="border-b border-slate-200 px-4 py-2.5">
         <h2 className="text-xs font-semibold text-slate-900">
           {selectedBlocks.length === 0

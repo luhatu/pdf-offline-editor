@@ -9,6 +9,8 @@ import {
   ImagePlus,
   Minus,
   MousePointer2,
+  PanelLeft,
+  PanelRight,
   PenTool,
   Pipette,
   Plus,
@@ -81,11 +83,25 @@ export default function App() {
 
   const [showSignModal, setShowSignModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
+  const [showPagesDrawer, setShowPagesDrawer] = useState(false);
+  const [showInspectorDrawer, setShowInspectorDrawer] = useState(false);
   const [loadingText, setLoadingText] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'warn' | 'ok' } | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [pendingPassword, setPendingPassword] = useState<PendingPassword | null>(null);
   const [passwordInput, setPasswordInput] = useState('');
+
+  const computeFitWidthZoom = useCallback((pageWidthPt: number) => {
+    const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 1024;
+    const availW =
+      typeof window !== 'undefined'
+        ? isDesktop
+          ? window.innerWidth - 224 - 288 - 64
+          : window.innerWidth - 24
+        : 600;
+    const z = availW / Math.max(100, pageWidthPt);
+    return Math.max(0.35, Math.min(1.5, Math.round(z * 100) / 100));
+  }, []);
 
   const openFileRef = useRef<HTMLInputElement | null>(null);
   const mergeFileRef = useRef<HTMLInputElement | null>(null);
@@ -300,6 +316,11 @@ export default function App() {
           assets: {},
         });
         setActivePageId(res.pages[0]?.id ?? null);
+        if (res.pages[0]) {
+          setZoom(computeFitWidthZoom(res.pages[0].widthPt));
+        }
+        setShowPagesDrawer(false);
+        setShowInspectorDrawer(false);
         setSelectedBlockIds([]);
         setHistoryPast([]);
         setHistoryFuture([]);
@@ -849,8 +870,24 @@ export default function App() {
 
       {/* Secondary editor toolbar when a PDF is loaded */}
       {project && activePage && (
-        <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3 overflow-x-auto">
+        <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-2.5 overflow-x-auto">
           <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setShowPagesDrawer((v) => !v);
+                setShowInspectorDrawer(false);
+              }}
+              className={`flex lg:hidden items-center gap-1 rounded border px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                showPagesDrawer
+                  ? 'border-blue-600 bg-blue-50 text-blue-700'
+                  : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+              title="Danh sách trang"
+            >
+              <PanelLeft className="h-3.5 w-3.5" />
+              <span>Trang</span>
+            </button>
             <button
               type="button"
               disabled={historyPast.length === 0}
@@ -952,15 +989,20 @@ export default function App() {
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => setZoom((z) => Math.max(0.5, Math.round((z - 0.15) * 100) / 100))}
+                onClick={() => setZoom((z) => Math.max(0.35, Math.round((z - 0.15) * 100) / 100))}
                 className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
                 aria-label="Thu nhỏ"
               >
                 <Minus className="h-3.5 w-3.5" />
               </button>
-              <span className="w-11 text-center font-mono text-xs text-slate-700 tabular-nums">
+              <button
+                type="button"
+                onClick={() => setZoom(computeFitWidthZoom(activePage.widthPt))}
+                className="w-12 rounded px-1 py-0.5 text-center font-mono text-xs text-slate-700 tabular-nums hover:bg-slate-100 cursor-pointer"
+                title="Nhấn để căn vừa chiều ngang màn hình"
+              >
                 {Math.round(zoom * 100)}%
-              </span>
+              </button>
               <button
                 type="button"
                 onClick={() => setZoom((z) => Math.min(2.5, Math.round((z + 0.15) * 100) / 100))}
@@ -970,6 +1012,23 @@ export default function App() {
                 <Plus className="h-3.5 w-3.5" />
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowInspectorDrawer((v) => !v);
+                setShowPagesDrawer(false);
+              }}
+              className={`flex lg:hidden items-center gap-1 rounded border px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                showInspectorDrawer
+                  ? 'border-blue-600 bg-blue-50 text-blue-700'
+                  : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+              title="Thuộc tính khối & trang"
+            >
+              <PanelRight className="h-3.5 w-3.5" />
+              <span>Chỉnh</span>
+            </button>
           </div>
         </div>
       )}
@@ -1039,13 +1098,30 @@ export default function App() {
           </div>
         </main>
       ) : (
-        <div className="flex flex-1 min-h-0 overflow-hidden">
+        <div className="relative flex flex-1 min-h-0 overflow-hidden">
+          {/* Mobile backdrop for slide-over drawers */}
+          {(showPagesDrawer || showInspectorDrawer) && (
+            <div
+              onClick={() => {
+                setShowPagesDrawer(false);
+                setShowInspectorDrawer(false);
+              }}
+              className="fixed inset-0 z-30 bg-slate-900/30 lg:hidden"
+            />
+          )}
+
+          <div
+            className={`${
+              showPagesDrawer ? 'translate-x-0' : '-translate-x-full'
+            } fixed inset-y-0 left-0 z-40 transition-transform duration-200 lg:static lg:translate-x-0 lg:z-auto`}
+          >
           <PageSidebar
             pages={project.pages}
             activePageId={activePage?.id ?? null}
             onSelectPage={(id) => {
               setActivePageId(id);
               setSelectedBlockIds([]);
+              setShowPagesDrawer(false);
             }}
             onReorderPages={(fromIdx, toIdx) => {
               commitPageChange((pages) => {
@@ -1090,8 +1166,9 @@ export default function App() {
             }}
             onMergePdf={() => mergeFileRef.current?.click()}
           />
+          </div>
 
-          <main className="thin-scroll relative flex-1 overflow-auto bg-[#eef0f3]">
+          <main className="thin-scroll relative flex-1 min-w-0 overflow-auto bg-[#eef0f3]">
             {activePage && (
               <PageCanvas
                 page={activePage}
@@ -1243,6 +1320,11 @@ export default function App() {
           </main>
 
           {activePage && (
+            <div
+              className={`${
+                showInspectorDrawer ? 'translate-x-0' : 'translate-x-full'
+              } fixed inset-y-0 right-0 z-40 transition-transform duration-200 lg:static lg:translate-x-0 lg:z-auto`}
+            >
             <InspectorPanel
               page={activePage}
               selectedBlocks={selectedBlocks}
@@ -1348,6 +1430,7 @@ export default function App() {
                 );
               }}
             />
+            </div>
           )}
         </div>
       )}

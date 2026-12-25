@@ -215,12 +215,30 @@ export async function renderSourcePageToDataUrl(
   }
 }
 
+export function computeSafeRenderScale(
+  widthPt: number,
+  heightPt: number,
+  desiredScale: number
+): number {
+  const maxWidthPx = 2800;
+  const maxHeightPx = 4096;
+  const maxPixels = 7_500_000;
+  let s = Math.max(0.25, desiredScale);
+  if (widthPt * s > maxWidthPx) s = maxWidthPx / widthPt;
+  if (heightPt * s > maxHeightPx) s = maxHeightPx / heightPt;
+  const area = widthPt * s * heightPt * s;
+  if (area > maxPixels) {
+    s = Math.sqrt(maxPixels / (widthPt * heightPt));
+  }
+  return Math.max(0.15, s);
+}
+
 export async function renderSourcePageToCanvas(
   sourceId: string,
   pageIndex: number,
   canvas: HTMLCanvasElement,
   scale: number
-): Promise<void> {
+): Promise<number> {
   const bytes = getSourceBytes(sourceId);
   if (!bytes) throw new Error('Không tìm thấy dữ liệu PDF gốc.');
 
@@ -229,11 +247,18 @@ export async function renderSourcePageToCanvas(
   try {
     const page = doc.loadPage(pageIndex);
     try {
-      const mat = mupdf.Matrix.scale(scale, scale);
+      const bounds = page.getBounds();
+      const widthPt = Math.max(10, bounds[2] - bounds[0]);
+      const heightPt = Math.max(10, bounds[3] - bounds[1]);
+      const safeScale = computeSafeRenderScale(widthPt, heightPt, scale);
+
+      const mat = mupdf.Matrix.scale(safeScale, safeScale);
       const pix = page.toPixmap(mat, mupdf.ColorSpace.DeviceRGB, false, true);
       try {
         const w = pix.getWidth();
         const h = pix.getHeight();
+        const n = pix.getNumberOfComponents();
+        const stride = pix.getStride();
         if (canvas.width !== w || canvas.height !== h) {
           canvas.width = w;
           canvas.height = h;
@@ -242,16 +267,20 @@ export async function renderSourcePageToCanvas(
         const ctx = canvas.getContext('2d')!;
         const imgData = ctx.createImageData(w, h);
         const dst = imgData.data;
-        const total = w * h;
-        for (let i = 0; i < total; i++) {
-          const s = i * 3;
-          const d = i * 4;
-          dst[d] = pixels[s];
-          dst[d + 1] = pixels[s + 1];
-          dst[d + 2] = pixels[s + 2];
-          dst[d + 3] = 255;
+        for (let y = 0; y < h; y++) {
+          const rowStart = y * stride;
+          const dstRow = y * w * 4;
+          for (let x = 0; x < w; x++) {
+            const s = rowStart + x * n;
+            const d = dstRow + x * 4;
+            dst[d] = pixels[s];
+            dst[d + 1] = n > 1 ? pixels[s + 1] : pixels[s];
+            dst[d + 2] = n > 2 ? pixels[s + 2] : pixels[s];
+            dst[d + 3] = 255;
+          }
         }
         ctx.putImageData(imgData, 0, 0);
+        return safeScale;
       } finally {
         pix.destroy();
       }
@@ -277,8 +306,13 @@ export async function cutPatchFromPage(
   try {
     const page = doc.loadPage(pageIndex);
     try {
+      const bounds = page.getBounds();
+      const widthPt = Math.max(10, bounds[2] - bounds[0]);
+      const heightPt = Math.max(10, bounds[3] - bounds[1]);
+      const safeDpi = computeSafeRenderScale(widthPt, heightPt, dpiScale);
+
       const pix = page.toPixmap(
-        mupdf.Matrix.scale(dpiScale, dpiScale),
+        mupdf.Matrix.scale(safeDpi, safeDpi),
         mupdf.ColorSpace.DeviceRGB,
         false,
         true
@@ -286,6 +320,8 @@ export async function cutPatchFromPage(
       try {
         const fullW = pix.getWidth();
         const fullH = pix.getHeight();
+        const n = pix.getNumberOfComponents();
+        const stride = pix.getStride();
         const pixels = pix.getPixels();
 
         const fullCanvas = document.createElement('canvas');
@@ -294,21 +330,24 @@ export async function cutPatchFromPage(
         const fCtx = fullCanvas.getContext('2d')!;
         const imgData = fCtx.createImageData(fullW, fullH);
         const dst = imgData.data;
-        const total = fullW * fullH;
-        for (let i = 0; i < total; i++) {
-          const s = i * 3;
-          const d = i * 4;
-          dst[d] = pixels[s];
-          dst[d + 1] = pixels[s + 1];
-          dst[d + 2] = pixels[s + 2];
-          dst[d + 3] = 255;
+        for (let y = 0; y < fullH; y++) {
+          const rowStart = y * stride;
+          const dstRow = y * fullW * 4;
+          for (let x = 0; x < fullW; x++) {
+            const s = rowStart + x * n;
+            const d = dstRow + x * 4;
+            dst[d] = pixels[s];
+            dst[d + 1] = n > 1 ? pixels[s + 1] : pixels[s];
+            dst[d + 2] = n > 2 ? pixels[s + 2] : pixels[s];
+            dst[d + 3] = 255;
+          }
         }
         fCtx.putImageData(imgData, 0, 0);
 
-        const rx = Math.max(0, Math.floor(rectPt.x * dpiScale));
-        const ry = Math.max(0, Math.floor(rectPt.y * dpiScale));
-        const rw = Math.max(4, Math.min(fullW - rx, Math.ceil(rectPt.width * dpiScale)));
-        const rh = Math.max(4, Math.min(fullH - ry, Math.ceil(rectPt.height * dpiScale)));
+        const rx = Math.max(0, Math.floor(rectPt.x * safeDpi));
+        const ry = Math.max(0, Math.floor(rectPt.y * safeDpi));
+        const rw = Math.max(4, Math.min(fullW - rx, Math.ceil(rectPt.width * safeDpi)));
+        const rh = Math.max(4, Math.min(fullH - ry, Math.ceil(rectPt.height * safeDpi)));
 
         const holeColor = sampleBorderBackgroundColor(
           fCtx,
@@ -508,12 +547,16 @@ export async function openPdfFile(
           stext.destroy();
         }
 
-        // Also sample thumbnail + auto background colors for first 10 pages lazily later
+        // Render readable thumbnail (for ultra-tall continuous pages, scale by width so it never turns into a hairline strip)
         let thumbnailUrl: string | undefined;
         try {
-          const thumbScale = Math.min(0.32, 160 / Math.max(widthPt, heightPt));
+          const isVeryTall = heightPt / widthPt > 2.2;
+          const thumbScale = isVeryTall
+            ? Math.min(0.45, 220 / widthPt)
+            : Math.min(0.4, 220 / Math.max(widthPt, heightPt));
+          const safeThumbScale = computeSafeRenderScale(widthPt, heightPt, thumbScale);
           const pix = page.toPixmap(
-            mupdf.Matrix.scale(thumbScale, thumbScale),
+            mupdf.Matrix.scale(safeThumbScale, safeThumbScale),
             mupdf.ColorSpace.DeviceRGB,
             false,
             true
@@ -521,35 +564,52 @@ export async function openPdfFile(
           try {
             const w = pix.getWidth();
             const h = pix.getHeight();
+            const n = pix.getNumberOfComponents();
+            const stride = pix.getStride();
             const pixels = pix.getPixels();
             const c = document.createElement('canvas');
             c.width = w;
             c.height = h;
             const ctx = c.getContext('2d')!;
             const id = ctx.createImageData(w, h);
-            const total = w * h;
-            for (let p = 0; p < total; p++) {
-              id.data[p * 4] = pixels[p * 3];
-              id.data[p * 4 + 1] = pixels[p * 3 + 1];
-              id.data[p * 4 + 2] = pixels[p * 3 + 2];
-              id.data[p * 4 + 3] = 255;
+            for (let y = 0; y < h; y++) {
+              const rowStart = y * stride;
+              const dstRow = y * w * 4;
+              for (let x = 0; x < w; x++) {
+                const s = rowStart + x * n;
+                const d = dstRow + x * 4;
+                id.data[d] = pixels[s];
+                id.data[d + 1] = n > 1 ? pixels[s + 1] : pixels[s];
+                id.data[d + 2] = n > 2 ? pixels[s + 2] : pixels[s];
+                id.data[d + 3] = 255;
+              }
             }
             ctx.putImageData(id, 0, 0);
-            thumbnailUrl = c.toDataURL('image/jpeg', 0.72);
 
             // Fast auto-sample background color for every extracted block from thumbnail
             for (const blk of blocks) {
               blk.backgroundColor = sampleBorderBackgroundColor(
                 ctx,
                 {
-                  x: blk.rect.x * thumbScale,
-                  y: blk.rect.y * thumbScale,
-                  width: blk.rect.width * thumbScale,
-                  height: blk.rect.height * thumbScale,
+                  x: blk.rect.x * safeThumbScale,
+                  y: blk.rect.y * safeThumbScale,
+                  width: blk.rect.width * safeThumbScale,
+                  height: blk.rect.height * safeThumbScale,
                 },
                 w,
                 h
               );
+            }
+
+            if (isVeryTall && h > Math.round(w * 1.4)) {
+              const cropH = Math.round(w * 1.35);
+              const cropCanvas = document.createElement('canvas');
+              cropCanvas.width = w;
+              cropCanvas.height = cropH;
+              cropCanvas.getContext('2d')!.drawImage(c, 0, 0, w, cropH, 0, 0, w, cropH);
+              thumbnailUrl = cropCanvas.toDataURL('image/jpeg', 0.78);
+            } else {
+              thumbnailUrl = c.toDataURL('image/jpeg', 0.78);
             }
           } finally {
             pix.destroy();

@@ -40,7 +40,7 @@ export const PageSidebar: React.FC<PageSidebarProps> = ({
   const [overIdx, setOverIdx] = useState<number | null>(null);
 
   return (
-    <aside className="flex w-[216px] shrink-0 flex-col border-r border-slate-200 bg-white">
+    <aside className="flex h-full w-[224px] shrink-0 flex-col border-r border-slate-200 bg-white">
       <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2.5">
         <span className="text-xs font-semibold text-slate-800">
           Trang <span className="font-mono font-normal text-slate-500 tabular-nums">({pages.length})</span>
@@ -104,7 +104,11 @@ export const PageSidebar: React.FC<PageSidebarProps> = ({
                     style={{
                       transform: `rotate(${page.addedRotation}deg)`,
                     }}
-                    className="max-h-full max-w-full object-contain transition-transform duration-150"
+                    className={
+                      page.heightPt / page.widthPt > 2.2
+                        ? 'h-full w-full object-cover object-top transition-transform duration-150'
+                        : 'max-h-full max-w-full object-contain transition-transform duration-150'
+                    }
                   />
                 ) : (
                   <span className="font-mono text-xs text-slate-400 tabular-nums">{idx + 1}</span>
@@ -135,6 +139,7 @@ export const PageSidebar: React.FC<PageSidebarProps> = ({
                     }
                   >
                     {pageKindLabel(page.kind)}
+                    {page.heightPt / page.widthPt > 2.2 ? ' · Dài' : ''}
                   </span>
                   {totalEdits > 0 && (
                     <>
