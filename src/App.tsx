@@ -1,0 +1,1463 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Download,
+  Eraser,
+  Eye,
+  FileText,
+  FolderOpen,
+  ImagePlus,
+  Minus,
+  MousePointer2,
+  PenTool,
+  Pipette,
+  Plus,
+  Redo2,
+  Save,
+  Scissors,
+  ShieldAlert,
+  Square,
+  Type,
+  Undo2,
+  Upload,
+} from 'lucide-react';
+import type {
+  Block,
+  DocumentProject,
+  ExportOptions,
+  MoveMode,
+  PageModel,
+  Rect,
+  SignatureItem,
+  ToolId,
+} from './types/pdf';
+import {
+  detectPageWarnings,
+  makeId,
+  normalizeRotation,
+  unionRects,
+} from './lib/layoutMath';
+import {
+  createSampleVietnamesePdf,
+  cutPatchFromPage,
+  exportProjectToPdf,
+  openPdfFile,
+} from './lib/pdfEngine';
+import { PageSidebar } from './components/PageSidebar';
+import { PageCanvas } from './components/PageCanvas';
+import { InspectorPanel } from './components/InspectorPanel';
+import { SignatureModal } from './components/SignatureModal';
+import { ExportModal } from './components/ExportModal';
+import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
+
+interface PendingPassword {
+  bytes: Uint8Array;
+  fileName: string;
+  merge: boolean;
+}
+
+const TOOL_BUTTONS: Array<{ id: ToolId; label: string; icon: React.ElementType; title: string }> = [
+  { id: 'select', label: 'Chọn', icon: MousePointer2, title: 'Chọn, kéo thả, dãn khung, nhấp đúp sửa chữ (V)' },
+  { id: 'text-add', label: 'Thêm chữ', icon: Type, title: 'Vẽ khung chữ tiếng Việt mới (T)' },
+  { id: 'cut-image', label: 'Cắt hình', icon: Scissors, title: 'Khoanh vùng cắt thành mảnh ảnh 250 DPI để dời (C)' },
+  { id: 'redact-box', label: 'Xóa vùng', icon: Eraser, title: 'Đánh dấu vùng xóa cũ hoàn toàn (R)' },
+  { id: 'rect-add', label: 'Khung', icon: Square, title: 'Vẽ hình chữ nhật che nền / khung viền' },
+  { id: 'eyedropper', label: 'Hút màu', icon: Pipette, title: 'Chấm lên trang để hút màu nền chính xác (I)' },
+];
+
+export default function App() {
+  const [project, setProject] = useState<DocumentProject | null>(null);
+  const [historyPast, setHistoryPast] = useState<PageModel[][]>([]);
+  const [historyFuture, setHistoryFuture] = useState<PageModel[][]>([]);
+  const [activePageId, setActivePageId] = useState<string | null>(null);
+  const [selectedBlockIds, setSelectedBlockIds] = useState<string[]>([]);
+  const [activeTool, setActiveTool] = useState<ToolId>('select');
+  const [moveMode, setMoveMode] = useState<MoveMode>('only');
+  const [zoom, setZoom] = useState(1.1);
+  const [showOutlines, setShowOutlines] = useState(true);
+  const [showOriginalOnly, setShowOriginalOnly] = useState(false);
+  const [showRedactionPreview, setShowRedactionPreview] = useState(false);
+  const [matchStyleSourceMode, setMatchStyleSourceMode] = useState(false);
+
+  const [showSignModal, setShowSignModal] = useState(false);
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [loadingText, setLoadingText] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; tone: 'info' | 'warn' | 'ok' } | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [pendingPassword, setPendingPassword] = useState<PendingPassword | null>(null);
+  const [passwordInput, setPasswordInput] = useState('');
+
+  const openFileRef = useRef<HTMLInputElement | null>(null);
+  const mergeFileRef = useRef<HTMLInputElement | null>(null);
+  const imageFileRef = useRef<HTMLInputElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const notify = useCallback((text: string, tone: 'info' | 'warn' | 'ok' = 'info') => {
+    setToast({ text, tone });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4000);
+  }, []);
+
+  useEffect(() => {
+    const onOfflineReady = () => notify('Đã lưu cache — sẵn sàng dùng offline!', 'ok');
+    const onUpdateReady = () => notify('Đã có phiên bản mới. Tải lại trang để cập nhật.', 'info');
+    window.addEventListener('pdfkhoi:offline-ready', onOfflineReady);
+    window.addEventListener('pdfkhoi:update-ready', onUpdateReady);
+    return () => {
+      window.removeEventListener('pdfkhoi:offline-ready', onOfflineReady);
+      window.removeEventListener('pdfkhoi:update-ready', onUpdateReady);
+    };
+  }, [notify]);
+
+  const activePage = useMemo(() => {
+    if (!project || project.pages.length === 0) return null;
+    return project.pages.find((p) => p.id === activePageId) ?? project.pages[0];
+  }, [project, activePageId]);
+
+  const selectedBlocks = useMemo(() => {
+    if (!activePage) return [];
+    const set = new Set(selectedBlockIds);
+    return activePage.blocks.filter((b) => set.has(b.id) && !b.hidden);
+  }, [activePage, selectedBlockIds]);
+
+  const warnings = useMemo(() => {
+    if (!activePage) return [];
+    return detectPageWarnings(activePage);
+  }, [activePage]);
+
+  const pushPagesSnapshot = useCallback((currentPages: PageModel[]) => {
+    setHistoryPast((prev) => [...prev.slice(-39), structuredClone(currentPages)]);
+    setHistoryFuture([]);
+  }, []);
+
+  const commitPageChange = useCallback(
+    (updater: (pages: PageModel[]) => PageModel[], recordHistory = true) => {
+      setProject((prev) => {
+        if (!prev) return prev;
+        if (recordHistory) {
+          pushPagesSnapshot(prev.pages);
+        }
+        return { ...prev, pages: updater(prev.pages) };
+      });
+    },
+    [pushPagesSnapshot]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (!project || historyPast.length === 0) return;
+    const prevPages = historyPast[historyPast.length - 1];
+    setHistoryPast((p) => p.slice(0, -1));
+    setHistoryFuture((f) => [structuredClone(project.pages), ...f.slice(0, 39)]);
+    setProject({ ...project, pages: prevPages });
+    setSelectedBlockIds([]);
+  }, [project, historyPast]);
+
+  const handleRedo = useCallback(() => {
+    if (!project || historyFuture.length === 0) return;
+    const nextPages = historyFuture[0];
+    setHistoryFuture((f) => f.slice(1));
+    setHistoryPast((p) => [...p.slice(-39), structuredClone(project.pages)]);
+    setProject({ ...project, pages: nextPages });
+    setSelectedBlockIds([]);
+  }, [project, historyFuture]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        if (isInput) return;
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+        if (isInput) return;
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if (isInput || !activePage) return;
+
+      if (e.code === 'Space' && !e.repeat) {
+        e.preventDefault();
+        setShowOriginalOnly(true);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        setActiveTool('select');
+        setMatchStyleSourceMode(false);
+        return;
+      }
+
+      if (e.key.toLowerCase() === 'v') setActiveTool('select');
+      if (e.key.toLowerCase() === 't') setActiveTool('text-add');
+      if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey) setActiveTool('cut-image');
+      if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey) setActiveTool('redact-box');
+      if (e.key.toLowerCase() === 'i') setActiveTool('eyedropper');
+
+      if (selectedBlockIds.length === 0) return;
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        commitPageChange((pages) =>
+          pages.map((p) => {
+            if (p.id !== activePage.id) return p;
+            return {
+              ...p,
+              blocks: p.blocks
+                .map((b) => {
+                  if (!selectedBlockIds.includes(b.id) || b.locked) return b;
+                  if (b.origin === 'extracted') {
+                    return { ...b, hidden: true, needsRedaction: true, modified: true };
+                  }
+                  return null;
+                })
+                .filter((x): x is Block => x !== null),
+            };
+          })
+        );
+        setSelectedBlockIds([]);
+        return;
+      }
+
+      const step = e.shiftKey ? 10 : 1;
+      let dx = 0;
+      let dy = 0;
+      if (e.key === 'ArrowLeft') dx = -step;
+      if (e.key === 'ArrowRight') dx = step;
+      if (e.key === 'ArrowUp') dy = -step;
+      if (e.key === 'ArrowDown') dy = step;
+      if (dx !== 0 || dy !== 0) {
+        e.preventDefault();
+        commitPageChange((pages) =>
+          pages.map((p) => {
+            if (p.id !== activePage.id) return p;
+            return {
+              ...p,
+              blocks: p.blocks.map((b) => {
+                if (!selectedBlockIds.includes(b.id) || b.locked) return b;
+                return {
+                  ...b,
+                  rect: { ...b.rect, x: b.rect.x + dx, y: b.rect.y + dy },
+                  modified: true,
+                  needsRedaction: b.origin === 'extracted' ? true : b.needsRedaction,
+                };
+              }),
+            };
+          })
+        );
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setShowOriginalOnly(false);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [activePage, selectedBlockIds, handleUndo, handleRedo, commitPageChange]);
+
+  const loadPdfBytes = async (
+    bytes: Uint8Array,
+    fileName: string,
+    merge = false,
+    password?: string
+  ) => {
+    setLoadingText(`Đang đọc ${fileName}…`);
+    try {
+      const res = await openPdfFile(bytes, fileName, password);
+      if (res.needsPassword) {
+        setPendingPassword({ bytes, fileName, merge });
+        setLoadingText(null);
+        return;
+      }
+      setPendingPassword(null);
+      setPasswordInput('');
+
+      if (merge && project) {
+        pushPagesSnapshot(project.pages);
+        setProject({
+          ...project,
+          sources: [...project.sources, res.sourceInfo],
+          pages: [...project.pages, ...res.pages],
+        });
+        notify(`Đã ghép thêm ${res.pages.length} trang từ ${fileName}.`, 'ok');
+      } else {
+        setProject({
+          title: fileName,
+          sources: [res.sourceInfo],
+          pages: res.pages,
+          assets: {},
+        });
+        setActivePageId(res.pages[0]?.id ?? null);
+        setSelectedBlockIds([]);
+        setHistoryPast([]);
+        setHistoryFuture([]);
+        const scanCount = res.pages.filter((p) => p.kind === 'scan').length;
+        if (scanCount === res.pages.length) {
+          notify(`Đã mở ${fileName} — nhận diện dạng ảnh scan (${res.pages.length} trang).`, 'warn');
+        } else if (scanCount > 0) {
+          notify(
+            `Đã mở ${fileName} — có ${res.pages.length - scanCount} trang chữ và ${scanCount} trang scan.`,
+            'info'
+          );
+        } else {
+          notify(`Đã mở ${fileName} (${res.pages.length} trang chữ).`, 'ok');
+        }
+      }
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Không thể mở file PDF này.', 'warn');
+    } finally {
+      setLoadingText(null);
+    }
+  };
+
+  const handleOpenFile = async (e: React.ChangeEvent<HTMLInputElement>, merge = false) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const buf = new Uint8Array(await file.arrayBuffer());
+    await loadPdfBytes(buf, file.name, merge);
+  };
+
+  const handleOpenSample = async () => {
+    setLoadingText('Đang tạo tài liệu mẫu tiếng Việt…');
+    try {
+      const bytes = await createSampleVietnamesePdf();
+      await loadPdfBytes(bytes, 'Mau-thu-PDF-Khoi.pdf', false);
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Không tạo được file mẫu.', 'warn');
+      setLoadingText(null);
+    }
+  };
+
+  const handleInsertImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activePage || !project) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = reader.result as string;
+      const img = new Image();
+      img.onload = () => {
+        const assetId = makeId('img');
+        const mimeType = file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+        const maxW = Math.min(240, activePage.widthPt * 0.5);
+        const ratio = img.naturalHeight / Math.max(1, img.naturalWidth);
+        const w = Math.min(maxW, img.naturalWidth);
+        const h = w * ratio;
+        const blockId = makeId('blk');
+        const newBlock: Block = {
+          id: blockId,
+          type: 'image',
+          origin: 'user',
+          rect: {
+            x: (activePage.widthPt - w) / 2,
+            y: Math.max(40, (activePage.heightPt - h) / 3),
+            width: w,
+            height: h,
+          },
+          zIndex: Math.max(1, ...activePage.blocks.map((b) => b.zIndex)) + 1,
+          locked: false,
+          hidden: false,
+          needsRedaction: false,
+          modified: true,
+          assetId,
+          opacity: 1,
+        };
+        pushPagesSnapshot(project.pages);
+        setProject((prev) =>
+          prev
+            ? {
+                ...prev,
+                assets: {
+                  ...prev.assets,
+                  [assetId]: {
+                    id: assetId,
+                    mimeType,
+                    dataUrl,
+                    width: img.naturalWidth,
+                    height: img.naturalHeight,
+                    name: file.name,
+                  },
+                },
+                pages: prev.pages.map((p) =>
+                  p.id === activePage.id ? { ...p, blocks: [...p.blocks, newBlock] } : p
+                ),
+              }
+            : prev
+        );
+        setSelectedBlockIds([blockId]);
+        setActiveTool('select');
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleInsertSignature = (sig: SignatureItem) => {
+    if (!activePage || !project) return;
+    const assetId = makeId('sig_asset');
+    const w = Math.min(160, activePage.widthPt * 0.35);
+    const h = w * (sig.height / Math.max(1, sig.width));
+    const blockId = makeId('blk');
+    const newBlock: Block = {
+      id: blockId,
+      type: 'image',
+      origin: 'user',
+      rect: {
+        x: activePage.widthPt - w - 64,
+        y: activePage.heightPt - h - 120,
+        width: w,
+        height: h,
+      },
+      zIndex: Math.max(1, ...activePage.blocks.map((b) => b.zIndex)) + 1,
+      locked: false,
+      hidden: false,
+      needsRedaction: false,
+      modified: true,
+      assetId,
+      opacity: 1,
+    };
+    pushPagesSnapshot(project.pages);
+    setProject((prev) =>
+      prev
+        ? {
+            ...prev,
+            assets: {
+              ...prev.assets,
+              [assetId]: {
+                id: assetId,
+                mimeType: 'image/png',
+                dataUrl: sig.dataUrl,
+                width: sig.width,
+                height: sig.height,
+                name: sig.name,
+              },
+            },
+            pages: prev.pages.map((p) =>
+              p.id === activePage.id ? { ...p, blocks: [...p.blocks, newBlock] } : p
+            ),
+          }
+        : prev
+    );
+    setSelectedBlockIds([blockId]);
+    setActiveTool('select');
+    notify('Đã chèn chữ ký vào trang.', 'ok');
+  };
+
+  const handleCutImagePatch = async (rect: Rect) => {
+    if (!activePage || !project) return;
+    setLoadingText('Đang cắt vùng ảnh độ phân giải cao…');
+    try {
+      const { asset, holeColor } = await cutPatchFromPage(
+        activePage.sourceId,
+        activePage.sourcePageIndex,
+        rect,
+        3
+      );
+      const blockId = makeId('blk');
+      const redactId = makeId('red');
+      const newBlock: Block = {
+        id: blockId,
+        type: 'image-patch',
+        origin: 'user',
+        rect: { ...rect },
+        originalRect: { ...rect },
+        zIndex: Math.max(1, ...activePage.blocks.map((b) => b.zIndex)) + 1,
+        locked: false,
+        hidden: false,
+        needsRedaction: false,
+        modified: true,
+        assetId: asset.id,
+        fillHoleColor: holeColor,
+        opacity: 1,
+      };
+      pushPagesSnapshot(project.pages);
+      setProject((prev) =>
+        prev
+          ? {
+              ...prev,
+              assets: { ...prev.assets, [asset.id]: asset },
+              pages: prev.pages.map((p) =>
+                p.id === activePage.id
+                  ? {
+                      ...p,
+                      blocks: [...p.blocks, newBlock],
+                      redactions: [
+                        ...p.redactions,
+                        {
+                          id: redactId,
+                          rect: { ...rect },
+                          fillColor: holeColor,
+                          sourceBlockId: blockId,
+                          enabled: true,
+                          label: 'Vùng đã cắt thành hình',
+                        },
+                      ],
+                    }
+                  : p
+              ),
+            }
+          : prev
+      );
+      setSelectedBlockIds([blockId]);
+      setActiveTool('select');
+      notify('Đã cắt thành mảnh ảnh — kéo đến vị trí mới tùy ý.', 'ok');
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Lỗi cắt vùng ảnh.', 'warn');
+    } finally {
+      setLoadingText(null);
+    }
+  };
+
+  const handleConvertBlockToPatch = async (blockId: string) => {
+    if (!activePage) return;
+    const blk = activePage.blocks.find((b) => b.id === blockId);
+    if (!blk) return;
+    const rect = blk.originalRect ?? blk.rect;
+    await handleCutImagePatch(rect);
+    commitPageChange(
+      (pages) =>
+        pages.map((p) =>
+          p.id === activePage.id
+            ? {
+                ...p,
+                blocks: p.blocks.map((b) =>
+                  b.id === blockId ? { ...b, hidden: true, needsRedaction: true } : b
+                ),
+              }
+            : p
+        ),
+      false
+    );
+  };
+
+  const handleCreateTextBlock = (rect: Rect, bgColor: string) => {
+    if (!activePage) return;
+    const id = makeId('blk');
+    const newBlock: Block = {
+      id,
+      type: 'text',
+      origin: 'user',
+      rect,
+      zIndex: Math.max(1, ...activePage.blocks.map((b) => b.zIndex)) + 1,
+      locked: false,
+      hidden: false,
+      needsRedaction: false,
+      modified: true,
+      text: 'Nhập nội dung mới',
+      fontFamily: 'noto-sans',
+      fontSize: 12,
+      bold: false,
+      italic: false,
+      textColor: '#111827',
+      textAlign: 'left',
+      lineHeight: 1.25,
+      backgroundMode: 'transparent',
+      backgroundColor: bgColor,
+      overflowPolicy: 'shrink',
+    };
+    commitPageChange((pages) =>
+      pages.map((p) => (p.id === activePage.id ? { ...p, blocks: [...p.blocks, newBlock] } : p))
+    );
+    setSelectedBlockIds([id]);
+    setActiveTool('select');
+  };
+
+  const handleCreateRectBlock = (rect: Rect) => {
+    if (!activePage) return;
+    const id = makeId('blk');
+    const newBlock: Block = {
+      id,
+      type: 'rect',
+      origin: 'user',
+      rect,
+      zIndex: Math.max(1, ...activePage.blocks.map((b) => b.zIndex)) + 1,
+      locked: false,
+      hidden: false,
+      needsRedaction: false,
+      modified: true,
+      backgroundMode: 'solid',
+      backgroundColor: '#ffffff',
+      strokeColor: '#334155',
+      strokeWidth: 1,
+      opacity: 1,
+    };
+    commitPageChange((pages) =>
+      pages.map((p) => (p.id === activePage.id ? { ...p, blocks: [...p.blocks, newBlock] } : p))
+    );
+    setSelectedBlockIds([id]);
+    setActiveTool('select');
+  };
+
+  const handleUpdateBlock = (blockId: string, patch: Partial<Block>, pushHistory = true) => {
+    if (!activePage) return;
+    commitPageChange(
+      (pages) =>
+        pages.map((p) =>
+          p.id === activePage.id
+            ? {
+                ...p,
+                blocks: p.blocks.map((b) => (b.id === blockId ? { ...b, ...patch } : b)),
+              }
+            : p
+        ),
+      pushHistory
+    );
+  };
+
+  const handleMergeSelected = () => {
+    if (!activePage || selectedBlocks.length < 2) return;
+    const sorted = [...selectedBlocks].sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x);
+    const mergedRect = unionRects(sorted.map((b) => b.rect));
+    const first = sorted[0];
+    const id = makeId('blk');
+    const merged: Block = {
+      ...first,
+      id,
+      origin: 'user',
+      rect: mergedRect,
+      originalRect: undefined,
+      text: sorted.map((b) => b.text ?? '').join('\n'),
+      modified: true,
+      needsRedaction: false,
+      locked: false,
+    };
+    const selSet = new Set(selectedBlockIds);
+    commitPageChange((pages) =>
+      pages.map((p) => {
+        if (p.id !== activePage.id) return p;
+        const remaining = p.blocks
+          .map((b) => {
+            if (!selSet.has(b.id)) return b;
+            if (b.origin === 'extracted') {
+              return { ...b, hidden: true, needsRedaction: true, modified: true };
+            }
+            return null;
+          })
+          .filter((x): x is Block => x !== null);
+        return { ...p, blocks: [...remaining, merged] };
+      })
+    );
+    setSelectedBlockIds([id]);
+    notify('Đã gộp các khối đã chọn thành 1 khối.', 'ok');
+  };
+
+  const handleSplitBlock = (blockId: string) => {
+    if (!activePage) return;
+    const blk = activePage.blocks.find((b) => b.id === blockId);
+    if (!blk || blk.type !== 'text') return;
+    const lines = (blk.text ?? '').split('\n').filter((l) => l.length > 0);
+    if (lines.length < 2) return;
+
+    const lineH = blk.rect.height / lines.length;
+    const created: Block[] = lines.map((line, i) => ({
+      ...blk,
+      id: makeId('blk'),
+      origin: 'user',
+      originalRect: undefined,
+      rect: {
+        x: blk.rect.x,
+        y: blk.rect.y + i * lineH,
+        width: blk.rect.width,
+        height: Math.max(10, lineH - 1),
+      },
+      text: line,
+      modified: true,
+      needsRedaction: false,
+    }));
+
+    commitPageChange((pages) =>
+      pages.map((p) => {
+        if (p.id !== activePage.id) return p;
+        const rest =
+          blk.origin === 'extracted'
+            ? p.blocks.map((b) =>
+                b.id === blk.id ? { ...b, hidden: true, needsRedaction: true, modified: true } : b
+              )
+            : p.blocks.filter((b) => b.id !== blk.id);
+        return { ...p, blocks: [...rest, ...created] };
+      })
+    );
+    setSelectedBlockIds([created[0].id]);
+    notify(`Đã tách thành ${created.length} khối dòng.`, 'ok');
+  };
+
+  const handleExport = async (options: ExportOptions) => {
+    if (!project) return;
+    const bytes = await exportProjectToPdf(project, options);
+    const blob = new Blob([bytes.slice().buffer], { type: 'application/pdf' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = options.fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    notify(
+      options.mode === 'clean'
+        ? `Đã xuất file sạch (đã xóa cũ hoàn toàn): ${options.fileName}`
+        : `Đã xuất file PDF: ${options.fileName}`,
+      'ok'
+    );
+  };
+
+  const handleSaveDraftJson = () => {
+    if (!project) return;
+    const payload = JSON.stringify(
+      {
+        version: 1,
+        title: project.title,
+        pages: project.pages.map((p) => ({
+          id: p.id,
+          sourcePageIndex: p.sourcePageIndex,
+          addedRotation: p.addedRotation,
+          headerLockY: p.headerLockY,
+          footerLockY: p.footerLockY,
+          blocks: p.blocks,
+          redactions: p.redactions,
+        })),
+        assets: project.assets,
+      },
+      null,
+      2
+    );
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = project.title.replace(/\.pdf$/i, '') + '.pdfkhoi.json';
+    a.click();
+    URL.revokeObjectURL(url);
+    notify('Đã lưu file dự án nháp (.pdfkhoi.json).', 'ok');
+  };
+
+  const handleDropPdf = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDraggingFile(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file || !file.name.toLowerCase().endsWith('.pdf')) {
+      notify('Vui lòng thả đúng file .pdf.', 'warn');
+      return;
+    }
+    const buf = new Uint8Array(await file.arrayBuffer());
+    await loadPdfBytes(buf, file.name, false);
+  };
+
+  return (
+    <div
+      className="flex h-screen w-screen flex-col overflow-hidden bg-[#eef0f3] text-slate-900"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDraggingFile(true);
+      }}
+      onDragLeave={() => setIsDraggingFile(false)}
+      onDrop={handleDropPdf}
+    >
+      {/* Hidden file inputs */}
+      <input
+        ref={openFileRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        onChange={(e) => handleOpenFile(e, false)}
+        className="hidden"
+      />
+      <input
+        ref={mergeFileRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        onChange={(e) => handleOpenFile(e, true)}
+        className="hidden"
+      />
+      <input
+        ref={imageFileRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        onChange={handleInsertImageFile}
+        className="hidden"
+      />
+
+      {/* Top Navigation & Tool Header */}
+      <header className="flex h-13 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="flex items-center gap-2 text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+            <img
+              src="./icon.svg"
+              alt="PDF Khối"
+              className="h-6 w-6 rounded-[5px]"
+              referrerPolicy="no-referrer"
+            />
+            PDF Khối
+          </span>
+          {project && (
+            <>
+              <span className="text-slate-300" aria-hidden="true">/</span>
+              <span className="max-w-[200px] truncate text-xs text-slate-600" title={project.title}>
+                {project.title}
+              </span>
+            </>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => openFileRef.current?.click()}
+            className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            <span>Mở PDF</span>
+          </button>
+
+          {project && (
+            <>
+              <button
+                type="button"
+                onClick={handleSaveDraftJson}
+                className="hidden md:flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                title="Lưu trạng thái chỉnh sửa ra file dự án JSON"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>Lưu nháp</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowExportModal(true)}
+                className="flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Xuất PDF</span>
+              </button>
+            </>
+          )}
+
+          <PWAInstallButton />
+        </div>
+      </header>
+
+      {/* Secondary editor toolbar when a PDF is loaded */}
+      {project && activePage && (
+        <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3 overflow-x-auto">
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              disabled={historyPast.length === 0}
+              onClick={handleUndo}
+              className="rounded p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+              title="Hoàn tác (Ctrl+Z)"
+              aria-label="Hoàn tác"
+            >
+              <Undo2 className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              disabled={historyFuture.length === 0}
+              onClick={handleRedo}
+              className="rounded p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+              title="Làm lại (Ctrl+Y)"
+              aria-label="Làm lại"
+            >
+              <Redo2 className="h-4 w-4" />
+            </button>
+
+            <span className="mx-1.5 h-5 w-px bg-slate-200" aria-hidden="true" />
+
+            <div className="flex items-center gap-0.5 rounded-md bg-slate-100 p-0.5">
+              {TOOL_BUTTONS.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setMatchStyleSourceMode(false);
+                    setActiveTool(t.id);
+                  }}
+                  title={t.title}
+                  className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    activeTool === t.id
+                      ? 'bg-white text-blue-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <t.icon className="h-3.5 w-3.5" />
+                  <span>{t.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <span className="mx-1.5 h-5 w-px bg-slate-200" aria-hidden="true" />
+
+            <button
+              type="button"
+              onClick={() => setShowSignModal(true)}
+              className="flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <PenTool className="h-3.5 w-3.5" />
+              <span>Chữ ký</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => imageFileRef.current?.click()}
+              className="flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ImagePlus className="h-3.5 w-3.5" />
+              <span>Chèn ảnh</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowRedactionPreview((v) => !v)}
+              className={`flex items-center gap-1.5 rounded border px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                showRedactionPreview
+                  ? 'border-red-500 bg-red-50 text-red-700'
+                  : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+              title="Hiện các vùng sẽ bị xóa vĩnh viễn khi Xuất sạch"
+            >
+              <ShieldAlert className="h-3.5 w-3.5" />
+              <span>Vùng xóa</span>
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={() => setShowOriginalOnly(true)}
+              onPointerUp={() => setShowOriginalOnly(false)}
+              onPointerLeave={() => setShowOriginalOnly(false)}
+              className={`flex items-center gap-1.5 rounded border px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                showOriginalOnly
+                  ? 'border-slate-900 bg-slate-900 text-white'
+                  : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+              }`}
+              title="Giữ nút này hoặc giữ phím Space để xem bản gốc Trước / Sau"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>{showOriginalOnly ? 'Bản gốc' : 'Xem gốc'}</span>
+            </button>
+
+            <span className="h-5 w-px bg-slate-200" aria-hidden="true" />
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.max(0.5, Math.round((z - 0.15) * 100) / 100))}
+                className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                aria-label="Thu nhỏ"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="w-11 text-center font-mono text-xs text-slate-700 tabular-nums">
+                {Math.round(zoom * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.min(2.5, Math.round((z + 0.15) * 100) / 100))}
+                className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                aria-label="Phóng to"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      {!project ? (
+        <main className="flex flex-1 items-center justify-center p-6">
+          <div className="w-full max-w-2xl rounded-lg border border-slate-200 bg-white p-10 text-center">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-lg bg-slate-900 text-white">
+              <FileText className="h-6 w-6" />
+            </div>
+            <h1
+              className="mt-5 text-2xl font-bold tracking-tight text-slate-900"
+              style={{ textWrap: 'balance' }}
+            >
+              Đọc và chỉnh sửa PDF theo khối ngay trên trình duyệt
+            </h1>
+            <p className="mx-auto mt-2.5 max-w-lg text-sm leading-relaxed text-slate-600">
+              Hoạt động hoàn toàn offline trên máy bạn bằng MuPDF.js — không tải tài liệu lên máy
+              chủ. Hỗ trợ sửa chữ tiếng Việt, kéo thả đẩy cột/trang, cắt vùng thành hình dán đè,
+              chữ ký và xóa cũ hoàn toàn.
+            </p>
+
+            <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => openFileRef.current?.click()}
+                className="flex items-center gap-2 rounded-md bg-blue-700 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-800 cursor-pointer"
+              >
+                <Upload className="h-4 w-4" />
+                <span>Chọn file PDF từ máy</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenSample}
+                className="flex items-center gap-2 rounded-md border border-slate-300 bg-white px-5 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                <FileText className="h-4 w-4" />
+                <span>Mở file PDF mẫu tiếng Việt</span>
+              </button>
+            </div>
+
+            <div className="mt-8 grid grid-cols-1 gap-4 border-t border-slate-100 pt-6 text-left sm:grid-cols-3">
+              <div>
+                <h2 className="text-xs font-semibold text-slate-900">Xóa cũ hoàn toàn</h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                  Xóa vĩnh viễn chữ cũ khỏi cấu trúc PDF và dọn sạch metadata ẩn khi xuất sạch.
+                </p>
+              </div>
+              <div>
+                <h2 className="text-xs font-semibold text-slate-900">Tự nhận diện trang scan</h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                  Tách trang chữ và trang scan, dùng công cụ cắt hình 250 DPI để dời nội dung khó.
+                </p>
+              </div>
+              <div>
+                <h2 className="text-xs font-semibold text-slate-900">100% offline, không watermark</h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                  Sẵn sàng chạy từ GitHub Pages sau lần mở đầu. Lưu chữ ký cục bộ qua IndexedDB.
+                </p>
+              </div>
+            </div>
+
+            <p className="mt-6 text-[11px] text-slate-400">
+              Kéo thả trực tiếp file PDF vào cửa sổ này để bắt đầu · Sử dụng MuPDF.js (AGPL-3.0)
+            </p>
+          </div>
+        </main>
+      ) : (
+        <div className="flex flex-1 min-h-0 overflow-hidden">
+          <PageSidebar
+            pages={project.pages}
+            activePageId={activePage?.id ?? null}
+            onSelectPage={(id) => {
+              setActivePageId(id);
+              setSelectedBlockIds([]);
+            }}
+            onReorderPages={(fromIdx, toIdx) => {
+              commitPageChange((pages) => {
+                const next = [...pages];
+                const [moved] = next.splice(fromIdx, 1);
+                next.splice(toIdx, 0, moved);
+                return next;
+              });
+            }}
+            onRotatePage={(pageId, deltaDeg) => {
+              commitPageChange((pages) =>
+                pages.map((p) =>
+                  p.id === pageId
+                    ? { ...p, addedRotation: normalizeRotation(p.addedRotation + deltaDeg) }
+                    : p
+                )
+              );
+            }}
+            onDuplicatePage={(pageId) => {
+              commitPageChange((pages) => {
+                const idx = pages.findIndex((p) => p.id === pageId);
+                if (idx === -1) return pages;
+                const copy: PageModel = {
+                  ...structuredClone(pages[idx]),
+                  id: makeId('pg'),
+                };
+                const next = [...pages];
+                next.splice(idx + 1, 0, copy);
+                return next;
+              });
+            }}
+            onDeletePage={(pageId) => {
+              if (project.pages.length <= 1) return;
+              commitPageChange((pages) => {
+                const next = pages.filter((p) => p.id !== pageId);
+                if (activePageId === pageId) {
+                  setActivePageId(next[0]?.id ?? null);
+                  setSelectedBlockIds([]);
+                }
+                return next;
+              });
+            }}
+            onMergePdf={() => mergeFileRef.current?.click()}
+          />
+
+          <main className="thin-scroll relative flex-1 overflow-auto bg-[#eef0f3]">
+            {activePage && (
+              <PageCanvas
+                page={activePage}
+                assets={project.assets}
+                zoom={zoom}
+                activeTool={activeTool}
+                moveMode={moveMode}
+                selectedBlockIds={selectedBlockIds}
+                showOutlines={showOutlines}
+                showOriginalOnly={showOriginalOnly}
+                showRedactionPreview={showRedactionPreview}
+                matchStyleSourceMode={matchStyleSourceMode}
+                onSelectBlocks={setSelectedBlockIds}
+                onApplyStyleFromBlock={(src) => {
+                  if (selectedBlockIds.length > 0 && activePage) {
+                    const selSet = new Set(selectedBlockIds);
+                    commitPageChange((pages) =>
+                      pages.map((p) =>
+                        p.id === activePage.id
+                          ? {
+                              ...p,
+                              blocks: p.blocks.map((b) =>
+                                selSet.has(b.id) && b.type === 'text'
+                                  ? {
+                                      ...b,
+                                      fontFamily: src.fontFamily,
+                                      fontSize: src.fontSize,
+                                      bold: src.bold,
+                                      italic: src.italic,
+                                      textColor: src.textColor,
+                                      modified: true,
+                                    }
+                                  : b
+                              ),
+                            }
+                          : p
+                      )
+                    );
+                    notify('Đã chép kiểu chữ từ khối mẫu.', 'ok');
+                  }
+                  setMatchStyleSourceMode(false);
+                }}
+                onUpdateBlocks={(nextBlocks, commitHistory, warnMsg) => {
+                  if (!activePage) return;
+                  commitPageChange(
+                    (pages) =>
+                      pages.map((p) =>
+                        p.id === activePage.id ? { ...p, blocks: nextBlocks } : p
+                      ),
+                    !!commitHistory
+                  );
+                  if (warnMsg) notify(warnMsg, 'warn');
+                }}
+                onCreateTextBlock={handleCreateTextBlock}
+                onCreateRectBlock={handleCreateRectBlock}
+                onCutImagePatch={handleCutImagePatch}
+                onAddRedactionZone={(rect, fillColor) => {
+                  if (!activePage) return;
+                  commitPageChange((pages) =>
+                    pages.map((p) =>
+                      p.id === activePage.id
+                        ? {
+                            ...p,
+                            redactions: [
+                              ...p.redactions,
+                              {
+                                id: makeId('red'),
+                                rect,
+                                fillColor,
+                                enabled: true,
+                                label: 'Vùng xóa do người dùng vẽ',
+                              },
+                            ],
+                          }
+                        : p
+                    )
+                  );
+                  setShowRedactionPreview(true);
+                  notify('Đã đánh dấu vùng xóa sạch — chọn Xuất sạch để xóa vĩnh viễn.', 'ok');
+                }}
+                onToggleRedactionZone={(id) => {
+                  if (!activePage) return;
+                  commitPageChange((pages) =>
+                    pages.map((p) =>
+                      p.id === activePage.id
+                        ? {
+                            ...p,
+                            redactions: p.redactions.map((r) =>
+                              r.id === id ? { ...r, enabled: !r.enabled } : r
+                            ),
+                          }
+                        : p
+                    )
+                  );
+                }}
+                onDeleteRedactionZone={(id) => {
+                  if (!activePage) return;
+                  commitPageChange((pages) =>
+                    pages.map((p) =>
+                      p.id === activePage.id
+                        ? { ...p, redactions: p.redactions.filter((r) => r.id !== id) }
+                        : p
+                    )
+                  );
+                }}
+                onPickColor={(hex) => {
+                  if (selectedBlockIds.length > 0 && activePage) {
+                    const selSet = new Set(selectedBlockIds);
+                    commitPageChange((pages) =>
+                      pages.map((p) =>
+                        p.id === activePage.id
+                          ? {
+                              ...p,
+                              blocks: p.blocks.map((b) =>
+                                selSet.has(b.id)
+                                  ? {
+                                      ...b,
+                                      backgroundMode: 'solid',
+                                      backgroundColor: hex,
+                                      fillHoleColor: hex,
+                                      modified: true,
+                                    }
+                                  : b
+                              ),
+                            }
+                          : p
+                      )
+                    );
+                    notify(`Đã hút màu nền ${hex.toUpperCase()} áp dụng cho khối.`, 'ok');
+                  } else {
+                    notify(`Màu đã hút: ${hex.toUpperCase()} (hãy chọn 1 khối trước để áp dụng).`, 'info');
+                  }
+                  setActiveTool('select');
+                }}
+                onUpdateLocks={(headerY, footerY) => {
+                  if (!activePage) return;
+                  commitPageChange(
+                    (pages) =>
+                      pages.map((p) =>
+                        p.id === activePage.id
+                          ? { ...p, headerLockY: headerY, footerLockY: footerY }
+                          : p
+                      ),
+                    false
+                  );
+                }}
+              />
+            )}
+          </main>
+
+          {activePage && (
+            <InspectorPanel
+              page={activePage}
+              selectedBlocks={selectedBlocks}
+              warnings={warnings}
+              moveMode={moveMode}
+              showOutlines={showOutlines}
+              showRedactionPreview={showRedactionPreview}
+              matchStyleSourceMode={matchStyleSourceMode}
+              onChangeMoveMode={setMoveMode}
+              onToggleOutlines={() => setShowOutlines((v) => !v)}
+              onToggleRedactionPreview={() => setShowRedactionPreview((v) => !v)}
+              onStartEyedropper={() => setActiveTool('eyedropper')}
+              onToggleMatchStyle={() => setMatchStyleSourceMode((v) => !v)}
+              onUpdateBlock={handleUpdateBlock}
+              onDeleteSelected={() => {
+                if (!activePage || selectedBlockIds.length === 0) return;
+                commitPageChange((pages) =>
+                  pages.map((p) =>
+                    p.id === activePage.id
+                      ? {
+                          ...p,
+                          blocks: p.blocks
+                            .map((b) => {
+                              if (!selectedBlockIds.includes(b.id) || b.locked) return b;
+                              if (b.origin === 'extracted') {
+                                return { ...b, hidden: true, needsRedaction: true, modified: true };
+                              }
+                              return null;
+                            })
+                            .filter((x): x is Block => x !== null),
+                        }
+                      : p
+                  )
+                );
+                setSelectedBlockIds([]);
+              }}
+              onDuplicateSelected={() => {
+                if (!activePage || selectedBlocks.length === 0) return;
+                const maxZ = Math.max(1, ...activePage.blocks.map((b) => b.zIndex));
+                const clones: Block[] = selectedBlocks.map((b, i) => ({
+                  ...structuredClone(b),
+                  id: makeId('blk'),
+                  origin: 'user',
+                  originalRect: undefined,
+                  rect: { ...b.rect, x: b.rect.x + 12, y: b.rect.y + 12 },
+                  zIndex: maxZ + i + 1,
+                  locked: false,
+                  needsRedaction: false,
+                  modified: true,
+                }));
+                commitPageChange((pages) =>
+                  pages.map((p) =>
+                    p.id === activePage.id ? { ...p, blocks: [...p.blocks, ...clones] } : p
+                  )
+                );
+                setSelectedBlockIds(clones.map((c) => c.id));
+              }}
+              onMergeSelected={handleMergeSelected}
+              onSplitBlock={handleSplitBlock}
+              onConvertBlockToPatch={handleConvertBlockToPatch}
+              onResetBlockRect={(id) => {
+                if (!activePage) return;
+                commitPageChange((pages) =>
+                  pages.map((p) =>
+                    p.id === activePage.id
+                      ? {
+                          ...p,
+                          blocks: p.blocks.map((b) =>
+                            b.id === id && b.originalRect
+                              ? {
+                                  ...b,
+                                  rect: { ...b.originalRect },
+                                  text: b.originalText ?? b.text,
+                                  modified: false,
+                                  needsRedaction: false,
+                                }
+                              : b
+                          ),
+                        }
+                      : p
+                  )
+                );
+              }}
+              onChangeZOrder={(id, dir) => {
+                if (!activePage) return;
+                const zs = activePage.blocks.map((b) => b.zIndex);
+                const nextZ = dir === 'front' ? Math.max(...zs, 1) + 1 : Math.min(...zs, 1) - 1;
+                handleUpdateBlock(id, { zIndex: nextZ }, true);
+              }}
+              onUpdateLocks={(headerY, footerY) => {
+                commitPageChange((pages) =>
+                  pages.map((p) =>
+                    p.id === activePage.id
+                      ? { ...p, headerLockY: headerY, footerLockY: footerY }
+                      : p
+                  )
+                );
+              }}
+              onSelectBlockById={(id) => setSelectedBlockIds([id])}
+              onClearPageRedactions={() => {
+                commitPageChange((pages) =>
+                  pages.map((p) => (p.id === activePage.id ? { ...p, redactions: [] } : p))
+                );
+              }}
+            />
+          )}
+        </div>
+      )}
+
+      {/* Drag-and-drop overlay */}
+      {isDraggingFile && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-blue-900/20 backdrop-blur-[1px]">
+          <div className="rounded-lg border-2 border-dashed border-blue-700 bg-white px-8 py-6 text-center shadow-lg">
+            <Upload className="mx-auto h-7 w-7 text-blue-700" />
+            <p className="mt-2 text-sm font-semibold text-slate-900">Thả file PDF vào đây để mở</p>
+          </div>
+        </div>
+      )}
+
+      {/* Loading overlay */}
+      {loadingText && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30">
+          <div className="rounded-lg border border-slate-200 bg-white px-6 py-4 text-sm font-medium text-slate-800 shadow-lg">
+            {loadingText}
+          </div>
+        </div>
+      )}
+
+      {/* Toast notification */}
+      {toast && (
+        <div
+          className={`fixed bottom-4 right-4 z-50 flex items-center gap-2 rounded-md border px-3.5 py-2 text-xs font-medium shadow-md ${
+            toast.tone === 'ok'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : toast.tone === 'warn'
+              ? 'border-amber-200 bg-amber-50 text-amber-900'
+              : 'border-slate-200 bg-white text-slate-800'
+          }`}
+        >
+          {toast.tone === 'ok' && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />}
+          <span>{toast.text}</span>
+        </div>
+      )}
+
+      <OfflineBanner />
+
+      {/* Password modal for encrypted PDFs */}
+      {pendingPassword && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
+          <div className="w-full max-w-sm rounded-lg border border-slate-200 bg-white p-5 shadow-xl">
+            <h3 className="text-sm font-semibold text-slate-900">File PDF có mật khẩu</h3>
+            <p className="mt-1 text-xs text-slate-600">
+              Nhập mật khẩu để mở <strong>{pendingPassword.fileName}</strong>:
+            </p>
+            <input
+              type="password"
+              autoFocus
+              value={passwordInput}
+              onChange={(e) => setPasswordInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  loadPdfBytes(
+                    pendingPassword.bytes,
+                    pendingPassword.fileName,
+                    pendingPassword.merge,
+                    passwordInput
+                  );
+                }
+              }}
+              className="mt-3 w-full rounded-md border border-slate-200 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
+            />
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingPassword(null);
+                  setPasswordInput('');
+                }}
+                className="rounded-md border border-slate-200 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  loadPdfBytes(
+                    pendingPassword.bytes,
+                    pendingPassword.fileName,
+                    pendingPassword.merge,
+                    passwordInput
+                  )
+                }
+                className="rounded-md bg-blue-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 cursor-pointer"
+              >
+                Mở khóa
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showSignModal && (
+        <SignatureModal
+          onClose={() => setShowSignModal(false)}
+          onInsertSignature={handleInsertSignature}
+        />
+      )}
+
+      {showExportModal && project && (
+        <ExportModal
+          project={project}
+          onClose={() => setShowExportModal(false)}
+          onExport={handleExport}
+        />
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,6 @@
+{
+  "name": "PDF Khối — Trình sửa PDF Offline",
+  "description": "Ứng dụng sửa PDF theo khối chạy hoàn toàn offline trên trình duyệt với hỗ trợ MuPDF.js, xóa cũ hoàn toàn, kéo thả khối, cắt dán ảnh và sắp xếp trang.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

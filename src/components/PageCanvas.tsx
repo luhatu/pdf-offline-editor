@@ -1,0 +1,926 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Lock } from 'lucide-react';
+import type {
+  AssetEntry,
+  Block,
+  MoveMode,
+  PageModel,
+  Rect,
+  SnapGuide,
+  ToolId,
+} from '../types/pdf';
+import {
+  applyVerticalPush,
+  clampRect,
+  computeSnapGuides,
+  cssFontFamily,
+  measureTextBlockFit,
+  rectsIntersect,
+  rgbToHex,
+  sampleBorderBackgroundColor,
+} from '../lib/layoutMath';
+import { renderSourcePageToCanvas } from '../lib/pdfEngine';
+
+interface PageCanvasProps {
+  page: PageModel;
+  assets: Record<string, AssetEntry>;
+  zoom: number;
+  activeTool: ToolId;
+  moveMode: MoveMode;
+  selectedBlockIds: string[];
+  showOutlines: boolean;
+  showOriginalOnly: boolean;
+  showRedactionPreview: boolean;
+  matchStyleSourceMode: boolean;
+  onSelectBlocks: (ids: string[]) => void;
+  onApplyStyleFromBlock: (sourceBlock: Block) => void;
+  onUpdateBlocks: (nextBlocks: Block[], commitHistory?: boolean, warningMsg?: string | null) => void;
+  onCreateTextBlock: (rect: Rect, bgColor: string) => void;
+  onCreateRectBlock: (rect: Rect) => void;
+  onCutImagePatch: (rect: Rect) => void;
+  onAddRedactionZone: (rect: Rect, fillColor: string) => void;
+  onToggleRedactionZone: (id: string) => void;
+  onDeleteRedactionZone: (id: string) => void;
+  onPickColor: (hex: string) => void;
+  onUpdateLocks: (headerY: number | null, footerY: number | null) => void;
+}
+
+type HandleDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+
+interface DragState {
+  kind: 'move' | 'resize' | 'marquee-select' | 'marquee-tool' | 'drag-header' | 'drag-footer';
+  startClientX: number;
+  startClientY: number;
+  startPtX: number;
+  startPtY: number;
+  currPtX: number;
+  currPtY: number;
+  handle?: HandleDir;
+  initialBlocks?: Block[];
+  anchorId?: string;
+}
+
+const HANDLES: Array<{ dir: HandleDir; className: string }> = [
+  { dir: 'nw', className: '-top-1.5 -left-1.5 cursor-nwse-resize' },
+  { dir: 'n', className: '-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize' },
+  { dir: 'ne', className: '-top-1.5 -right-1.5 cursor-nesw-resize' },
+  { dir: 'e', className: 'top-1/2 -right-1.5 -translate-y-1/2 cursor-ew-resize' },
+  { dir: 'se', className: '-bottom-1.5 -right-1.5 cursor-nwse-resize' },
+  { dir: 's', className: '-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize' },
+  { dir: 'sw', className: '-bottom-1.5 -left-1.5 cursor-nesw-resize' },
+  { dir: 'w', className: 'top-1/2 -left-1.5 -translate-y-1/2 cursor-ew-resize' },
+];
+
+export const PageCanvas: React.FC<PageCanvasProps> = ({
+  page,
+  assets,
+  zoom,
+  activeTool,
+  moveMode,
+  selectedBlockIds,
+  showOutlines,
+  showOriginalOnly,
+  showRedactionPreview,
+  matchStyleSourceMode,
+  onSelectBlocks,
+  onApplyStyleFromBlock,
+  onUpdateBlocks,
+  onCreateTextBlock,
+  onCreateRectBlock,
+  onCutImagePatch,
+  onAddRedactionZone,
+  onToggleRedactionZone,
+  onDeleteRedactionZone,
+  onPickColor,
+  onUpdateLocks,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const [renderError, setRenderError] = useState<string | null>(null);
+  const [rendering, setRendering] = useState(false);
+  const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
+  const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
+  const [dragState, setDragState] = useState<DragState | null>(null);
+  const [hoverColor, setHoverColor] = useState<string | null>(null);
+  const latestBlocksRef = useRef<Block[]>(page.blocks);
+  latestBlocksRef.current = page.blocks;
+
+  const renderScale = useMemo(() => {
+    const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+    return Math.max(1, zoom * dpr);
+  }, [zoom]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    setRendering(true);
+    setRenderError(null);
+    renderSourcePageToCanvas(page.sourceId, page.sourcePageIndex, canvas, renderScale)
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setRenderError(err instanceof Error ? err.message : 'Không render được trang PDF.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRendering(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [page.sourceId, page.sourcePageIndex, renderScale]);
+
+  useEffect(() => {
+    setEditingBlockId(null);
+  }, [page.id]);
+
+  const widthPx = page.widthPt * zoom;
+  const heightPx = page.heightPt * zoom;
+
+  const clientToPt = (clientX: number, clientY: number) => {
+    const el = overlayRef.current;
+    if (!el) return { x: 0, y: 0 };
+    const r = el.getBoundingClientRect();
+    return {
+      x: (clientX - r.left) / zoom,
+      y: (clientY - r.top) / zoom,
+    };
+  };
+
+  const sampleCanvasPixelAtPt = (ptX: number, ptY: number): string => {
+    const canvas = canvasRef.current;
+    if (!canvas) return '#ffffff';
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '#ffffff';
+    const cx = Math.max(0, Math.min(canvas.width - 1, Math.round(ptX * renderScale)));
+    const cy = Math.max(0, Math.min(canvas.height - 1, Math.round(ptY * renderScale)));
+    try {
+      const p = ctx.getImageData(cx, cy, 1, 1).data;
+      return rgbToHex(p[0], p[1], p[2]);
+    } catch {
+      return '#ffffff';
+    }
+  };
+
+  const sampleBgForRectPt = (r: Rect): string => {
+    const canvas = canvasRef.current;
+    if (!canvas) return '#ffffff';
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '#ffffff';
+    return sampleBorderBackgroundColor(
+      ctx,
+      {
+        x: r.x * renderScale,
+        y: r.y * renderScale,
+        width: r.width * renderScale,
+        height: r.height * renderScale,
+      },
+      canvas.width,
+      canvas.height
+    );
+  };
+
+  // Global pointer tracking for smooth drag / resize / marquee
+  useEffect(() => {
+    if (!dragState) return;
+
+    const handleMove = (e: PointerEvent) => {
+      const pt = clientToPt(e.clientX, e.clientY);
+      const dx = pt.x - dragState.startPtX;
+      const dy = pt.y - dragState.startPtY;
+
+      if (dragState.kind === 'drag-header') {
+        const clampedY = Math.max(12, Math.min((page.footerLockY ?? page.heightPt) - 40, pt.y));
+        onUpdateLocks(Math.round(clampedY * 10) / 10, page.footerLockY);
+        return;
+      }
+      if (dragState.kind === 'drag-footer') {
+        const clampedY = Math.max((page.headerLockY ?? 0) + 40, Math.min(page.heightPt - 12, pt.y));
+        onUpdateLocks(page.headerLockY, Math.round(clampedY * 10) / 10);
+        return;
+      }
+
+      if (dragState.kind === 'marquee-select' || dragState.kind === 'marquee-tool') {
+        setDragState((prev) => (prev ? { ...prev, currPtX: pt.x, currPtY: pt.y } : null));
+        return;
+      }
+
+      if (dragState.kind === 'move' && dragState.initialBlocks && dragState.anchorId) {
+        const selectedSet = new Set(selectedBlockIds);
+        const anchorOrig = dragState.initialBlocks.find((b) => b.id === dragState.anchorId);
+        if (!anchorOrig) return;
+
+        const others = dragState.initialBlocks.filter((b) => !selectedSet.has(b.id));
+        const rawAnchorRect: Rect = {
+          ...anchorOrig.rect,
+          x: anchorOrig.rect.x + dx,
+          y: anchorOrig.rect.y + dy,
+        };
+        const { snappedRect, guides } = computeSnapGuides(
+          rawAnchorRect,
+          others,
+          page.widthPt,
+          page.heightPt,
+          4
+        );
+        const sdx = snappedRect.x - anchorOrig.rect.x;
+        const sdy = snappedRect.y - anchorOrig.rect.y;
+        setSnapGuides(guides);
+
+        let nextBlocks = dragState.initialBlocks.map((b) => {
+          if (!selectedSet.has(b.id) || b.locked) return b;
+          const nextRect = clampRect(
+            {
+              x: b.rect.x + sdx,
+              y: b.rect.y + sdy,
+              width: b.rect.width,
+              height: b.rect.height,
+            },
+            page.widthPt,
+            page.heightPt
+          );
+          return {
+            ...b,
+            rect: nextRect,
+            modified: true,
+            needsRedaction: b.origin === 'extracted' ? true : b.needsRedaction,
+          };
+        });
+
+        let hitBarrier = false;
+        if (selectedBlockIds.length === 1 && moveMode !== 'only') {
+          const movedAnchor = nextBlocks.find((b) => b.id === dragState.anchorId)!;
+          const pushed = applyVerticalPush(
+            nextBlocks,
+            dragState.anchorId,
+            anchorOrig.rect.y + anchorOrig.rect.height,
+            movedAnchor.rect.y + movedAnchor.rect.height,
+            movedAnchor.rect,
+            moveMode,
+            page.footerLockY,
+            page.heightPt
+          );
+          nextBlocks = pushed.blocks;
+          hitBarrier = pushed.hitBarrier;
+        }
+
+        latestBlocksRef.current = nextBlocks;
+        onUpdateBlocks(
+          nextBlocks,
+          false,
+          hitBarrier ? 'Khối bị đẩy chạm vào giới hạn chân trang đang khóa.' : null
+        );
+        return;
+      }
+
+      if (
+        dragState.kind === 'resize' &&
+        dragState.initialBlocks &&
+        dragState.anchorId &&
+        dragState.handle
+      ) {
+        const anchorOrig = dragState.initialBlocks.find((b) => b.id === dragState.anchorId);
+        if (!anchorOrig) return;
+
+        let { x, y, width, height } = anchorOrig.rect;
+        const h = dragState.handle;
+        if (h.includes('e')) width += dx;
+        if (h.includes('s')) height += dy;
+        if (h.includes('w')) {
+          x += dx;
+          width -= dx;
+        }
+        if (h.includes('n')) {
+          y += dy;
+          height -= dy;
+        }
+        if (width < 14) {
+          if (h.includes('w')) x -= 14 - width;
+          width = 14;
+        }
+        if (height < 10) {
+          if (h.includes('n')) y -= 10 - height;
+          height = 10;
+        }
+
+        const nextRect = clampRect({ x, y, width, height }, page.widthPt, page.heightPt);
+        let nextBlocks = dragState.initialBlocks.map((b) => {
+          if (b.id !== dragState.anchorId) return b;
+          return {
+            ...b,
+            rect: nextRect,
+            modified: true,
+            needsRedaction: b.origin === 'extracted' ? true : b.needsRedaction,
+          };
+        });
+
+        let hitBarrier = false;
+        if (moveMode !== 'only' && (h.includes('s') || h.includes('n'))) {
+          const pushed = applyVerticalPush(
+            nextBlocks,
+            dragState.anchorId,
+            anchorOrig.rect.y + anchorOrig.rect.height,
+            nextRect.y + nextRect.height,
+            nextRect,
+            moveMode,
+            page.footerLockY,
+            page.heightPt
+          );
+          nextBlocks = pushed.blocks;
+          hitBarrier = pushed.hitBarrier;
+        }
+
+        latestBlocksRef.current = nextBlocks;
+        onUpdateBlocks(
+          nextBlocks,
+          false,
+          hitBarrier ? 'Khối bị đẩy chạm vào giới hạn chân trang đang khóa.' : null
+        );
+      }
+    };
+
+    const handleUp = () => {
+      if (dragState.kind === 'marquee-select') {
+        const mr: Rect = {
+          x: Math.min(dragState.startPtX, dragState.currPtX),
+          y: Math.min(dragState.startPtY, dragState.currPtY),
+          width: Math.abs(dragState.currPtX - dragState.startPtX),
+          height: Math.abs(dragState.currPtY - dragState.startPtY),
+        };
+        if (mr.width > 4 || mr.height > 4) {
+          const hitIds = page.blocks
+            .filter((b) => !b.hidden && rectsIntersect(b.rect, mr, 0))
+            .map((b) => b.id);
+          onSelectBlocks(hitIds);
+        } else {
+          onSelectBlocks([]);
+        }
+      } else if (dragState.kind === 'marquee-tool') {
+        const mr: Rect = clampRect(
+          {
+            x: Math.min(dragState.startPtX, dragState.currPtX),
+            y: Math.min(dragState.startPtY, dragState.currPtY),
+            width: Math.abs(dragState.currPtX - dragState.startPtX),
+            height: Math.abs(dragState.currPtY - dragState.startPtY),
+          },
+          page.widthPt,
+          page.heightPt
+        );
+        if (activeTool === 'cut-image' && mr.width > 8 && mr.height > 8) {
+          onCutImagePatch(mr);
+        } else if (activeTool === 'redact-box' && mr.width > 6 && mr.height > 6) {
+          onAddRedactionZone(mr, sampleBgForRectPt(mr));
+        } else if (activeTool === 'rect-add' && mr.width > 6 && mr.height > 6) {
+          onCreateRectBlock(mr);
+        } else if (activeTool === 'text-add') {
+          const box: Rect =
+            mr.width > 12 && mr.height > 10
+              ? mr
+              : clampRect({ x: mr.x, y: mr.y, width: 180, height: 28 }, page.widthPt, page.heightPt);
+          onCreateTextBlock(box, sampleBgForRectPt(box));
+        }
+      } else if (dragState.kind === 'move' || dragState.kind === 'resize') {
+        onUpdateBlocks(latestBlocksRef.current, true, null);
+      }
+
+      setSnapGuides([]);
+      setDragState(null);
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+    };
+  }, [dragState, page, zoom, selectedBlockIds, moveMode, activeTool, renderScale]);
+
+  const handleOverlayPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || showOriginalOnly) return;
+    const pt = clientToPt(e.clientX, e.clientY);
+
+    if (activeTool === 'eyedropper') {
+      e.preventDefault();
+      e.stopPropagation();
+      const hex = sampleCanvasPixelAtPt(pt.x, pt.y);
+      onPickColor(hex);
+      return;
+    }
+
+    if (activeTool !== 'select') {
+      e.preventDefault();
+      e.stopPropagation();
+      setEditingBlockId(null);
+      setDragState({
+        kind: 'marquee-tool',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPtX: pt.x,
+        startPtY: pt.y,
+        currPtX: pt.x,
+        currPtY: pt.y,
+      });
+      return;
+    }
+
+    setEditingBlockId(null);
+    setDragState({
+      kind: 'marquee-select',
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startPtX: pt.x,
+      startPtY: pt.y,
+      currPtX: pt.x,
+      currPtY: pt.y,
+    });
+  };
+
+  const handleOverlayPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activeTool === 'eyedropper') {
+      const pt = clientToPt(e.clientX, e.clientY);
+      setHoverColor(sampleCanvasPixelAtPt(pt.x, pt.y));
+    } else if (hoverColor) {
+      setHoverColor(null);
+    }
+  };
+
+  const handleBlockPointerDown = (e: React.PointerEvent, block: Block) => {
+    if (e.button !== 0 || showOriginalOnly || activeTool !== 'select') return;
+    e.stopPropagation();
+
+    if (matchStyleSourceMode) {
+      onApplyStyleFromBlock(block);
+      return;
+    }
+
+    if (editingBlockId === block.id) return;
+
+    const pt = clientToPt(e.clientX, e.clientY);
+    let nextSelected: string[];
+    if (e.shiftKey) {
+      nextSelected = selectedBlockIds.includes(block.id)
+        ? selectedBlockIds.filter((id) => id !== block.id)
+        : [...selectedBlockIds, block.id];
+    } else if (selectedBlockIds.includes(block.id)) {
+      nextSelected = selectedBlockIds;
+    } else {
+      nextSelected = [block.id];
+    }
+    onSelectBlocks(nextSelected);
+
+    if (block.locked) return;
+
+    setDragState({
+      kind: 'move',
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startPtX: pt.x,
+      startPtY: pt.y,
+      currPtX: pt.x,
+      currPtY: pt.y,
+      initialBlocks: page.blocks.map((b) => ({ ...b, rect: { ...b.rect } })),
+      anchorId: block.id,
+    });
+  };
+
+  const handleHandlePointerDown = (e: React.PointerEvent, block: Block, dir: HandleDir) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (block.locked) return;
+    const pt = clientToPt(e.clientX, e.clientY);
+    setDragState({
+      kind: 'resize',
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startPtX: pt.x,
+      startPtY: pt.y,
+      currPtX: pt.x,
+      currPtY: pt.y,
+      handle: dir,
+      initialBlocks: page.blocks.map((b) => ({ ...b, rect: { ...b.rect } })),
+      anchorId: block.id,
+    });
+  };
+
+  const handleTextChange = (block: Block, newText: string) => {
+    const draft: Block = {
+      ...block,
+      text: newText,
+      modified: true,
+      needsRedaction: block.origin === 'extracted' ? true : block.needsRedaction,
+    };
+
+    let nextBlocks = page.blocks.map((b) => (b.id === block.id ? draft : b));
+    let warn: string | null = null;
+
+    if (draft.overflowPolicy === 'grow-push') {
+      const fit = measureTextBlockFit(draft);
+      if (fit.neededHeight > draft.rect.height) {
+        const oldBottom = draft.rect.y + draft.rect.height;
+        const newH = Math.min(page.heightPt - draft.rect.y, Math.ceil(fit.neededHeight + 4));
+        const grown: Block = { ...draft, rect: { ...draft.rect, height: newH } };
+        nextBlocks = nextBlocks.map((b) => (b.id === block.id ? grown : b));
+        const pushed = applyVerticalPush(
+          nextBlocks,
+          draft.id,
+          oldBottom,
+          grown.rect.y + grown.rect.height,
+          grown.rect,
+          moveMode === 'only' ? 'push-column' : moveMode,
+          page.footerLockY,
+          page.heightPt
+        );
+        nextBlocks = pushed.blocks;
+        if (pushed.hitBarrier) {
+          warn = 'Đoạn chữ giãn ra làm khối bên dưới chạm chân trang đang khóa.';
+        }
+      }
+    }
+
+    onUpdateBlocks(nextBlocks, false, warn);
+  };
+
+  const marqueeRect =
+    dragState && (dragState.kind === 'marquee-select' || dragState.kind === 'marquee-tool')
+      ? {
+          x: Math.min(dragState.startPtX, dragState.currPtX),
+          y: Math.min(dragState.startPtY, dragState.currPtY),
+          width: Math.abs(dragState.currPtX - dragState.startPtX),
+          height: Math.abs(dragState.currPtY - dragState.startPtY),
+        }
+      : null;
+
+  const cursorClass = matchStyleSourceMode
+    ? 'cursor-copy'
+    : activeTool === 'eyedropper'
+    ? 'cursor-crosshair'
+    : activeTool === 'text-add'
+    ? 'cursor-text'
+    : activeTool !== 'select'
+    ? 'cursor-crosshair'
+    : 'cursor-default';
+
+  const visibleBlocks = [...page.blocks].sort((a, b) => a.zIndex - b.zIndex);
+
+  return (
+    <div className="relative flex min-h-full items-start justify-center p-8">
+      <div
+        className="relative bg-white shadow-[0_1px_3px_rgba(15,23,42,0.12),0_12px_32px_rgba(15,23,42,0.08)]"
+        style={{
+          width: widthPx,
+          height: heightPx,
+          transform: page.addedRotation ? `rotate(${page.addedRotation}deg)` : undefined,
+        }}
+      >
+        <canvas
+          ref={canvasRef}
+          style={{ width: widthPx, height: heightPx }}
+          className="block select-none"
+        />
+
+        {rendering && (
+          <div className="pointer-events-none absolute right-2 top-2 rounded bg-white/90 px-2 py-0.5 text-[11px] text-slate-500">
+            Đang vẽ trang…
+          </div>
+        )}
+
+        {renderError && (
+          <div className="absolute inset-0 flex items-center justify-center bg-white/95 p-6 text-center text-sm text-red-700">
+            {renderError}
+          </div>
+        )}
+
+        {!showOriginalOnly && (
+          <div
+            ref={overlayRef}
+            className={`absolute inset-0 ${cursorClass}`}
+            onPointerDown={handleOverlayPointerDown}
+            onPointerMove={handleOverlayPointerMove}
+          >
+            {/* Covered holes for moved/hidden/edited original blocks */}
+            {page.blocks.map((blk) => {
+              if (blk.origin !== 'extracted' || !blk.originalRect) return null;
+              if (!blk.modified && !blk.hidden && !blk.needsRedaction) return null;
+              return (
+                <div
+                  key={`hole_${blk.id}`}
+                  className="pointer-events-none absolute"
+                  style={{
+                    left: blk.originalRect.x * zoom,
+                    top: blk.originalRect.y * zoom,
+                    width: blk.originalRect.width * zoom,
+                    height: blk.originalRect.height * zoom,
+                    backgroundColor: blk.fillHoleColor || blk.backgroundColor || '#ffffff',
+                  }}
+                />
+              );
+            })}
+
+            {/* Explicit redaction zones (white fill normally, hatch on redaction preview) */}
+            {page.redactions.map((rz) => (
+              <div
+                key={rz.id}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (activeTool === 'select') onToggleRedactionZone(rz.id);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onDeleteRedactionZone(rz.id);
+                }}
+                title={
+                  rz.enabled
+                    ? 'Vùng xóa sạch (nhấp để bật/tắt, chuột phải để bỏ vùng xóa)'
+                    : 'Vùng xóa đang tạm tắt'
+                }
+                className={`absolute ${
+                  showRedactionPreview && rz.enabled
+                    ? 'redact-hatch'
+                    : rz.enabled
+                    ? ''
+                    : 'border border-dashed border-slate-400 opacity-50'
+                }`}
+                style={{
+                  left: rz.rect.x * zoom,
+                  top: rz.rect.y * zoom,
+                  width: rz.rect.width * zoom,
+                  height: rz.rect.height * zoom,
+                  backgroundColor: showRedactionPreview || !rz.enabled ? undefined : rz.fillColor,
+                }}
+              />
+            ))}
+
+            {/* Blocks */}
+            {visibleBlocks.map((blk) => {
+              if (blk.hidden) return null;
+              const isSelected = selectedBlockIds.includes(blk.id);
+              const isEditing = editingBlockId === blk.id;
+              const shouldRenderContent =
+                blk.origin === 'user' || blk.modified || blk.needsRedaction;
+
+              const fit =
+                blk.type === 'text' && shouldRenderContent
+                  ? measureTextBlockFit(blk)
+                  : null;
+              const effectiveFontSize =
+                blk.type === 'text' && blk.overflowPolicy === 'shrink' && fit && !fit.fits
+                  ? fit.suggestedFontSize
+                  : blk.fontSize ?? 11;
+              const isOverflowWarn =
+                blk.type === 'text' && blk.overflowPolicy === 'warn' && fit && !fit.fits;
+
+              return (
+                <div
+                  key={blk.id}
+                  onPointerDown={(e) => handleBlockPointerDown(e, blk)}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    if (blk.type === 'text' && !blk.locked && activeTool === 'select') {
+                      onSelectBlocks([blk.id]);
+                      setEditingBlockId(blk.id);
+                    }
+                  }}
+                  style={{
+                    left: blk.rect.x * zoom,
+                    top: blk.rect.y * zoom,
+                    width: blk.rect.width * zoom,
+                    height: blk.rect.height * zoom,
+                    zIndex: isSelected ? 40 : blk.zIndex,
+                    opacity: blk.opacity ?? 1,
+                    backgroundColor:
+                      blk.type === 'rect' && blk.backgroundMode !== 'transparent'
+                        ? blk.backgroundColor || '#ffffff'
+                        : blk.type === 'text' &&
+                          shouldRenderContent &&
+                          blk.backgroundMode !== 'transparent'
+                        ? blk.backgroundColor || '#ffffff'
+                        : undefined,
+                    border:
+                      blk.type === 'rect' && (blk.strokeWidth ?? 0) > 0
+                        ? `${(blk.strokeWidth ?? 1) * zoom}px solid ${blk.strokeColor || '#334155'}`
+                        : undefined,
+                  }}
+                  className={`absolute select-none ${
+                    isSelected
+                      ? 'outline-2 outline-blue-600'
+                      : isOverflowWarn
+                      ? 'outline-2 outline-red-500'
+                      : showOutlines
+                      ? blk.locked
+                        ? 'outline-1 outline-dashed outline-amber-500/70'
+                        : 'hover:outline-1 hover:outline-blue-500/70 outline-1 outline-dashed outline-slate-400/55'
+                      : ''
+                  } ${blk.locked ? 'cursor-not-allowed' : ''}`}
+                >
+                  {/* Image or cut-out patch */}
+                  {(blk.type === 'image' || blk.type === 'image-patch') &&
+                    blk.assetId &&
+                    assets[blk.assetId] && (
+                      <img
+                        src={assets[blk.assetId].dataUrl}
+                        alt={assets[blk.assetId].name || 'Hình ảnh'}
+                        referrerPolicy="no-referrer"
+                        draggable={false}
+                        className="h-full w-full object-fill pointer-events-none"
+                      />
+                    )}
+
+                  {/* Modified / user text block content */}
+                  {blk.type === 'text' && shouldRenderContent && !isEditing && (
+                    <div
+                      className="h-full w-full overflow-hidden whitespace-pre-wrap break-words pointer-events-none"
+                      style={{
+                        fontFamily: cssFontFamily(blk.fontFamily),
+                        fontSize: effectiveFontSize * zoom,
+                        fontWeight: blk.bold ? 700 : 400,
+                        fontStyle: blk.italic ? 'italic' : 'normal',
+                        color: blk.textColor || '#111827',
+                        textAlign: blk.textAlign || 'left',
+                        lineHeight: blk.lineHeight ?? 1.25,
+                      }}
+                    >
+                      {blk.text}
+                    </div>
+                  )}
+
+                  {/* Inline Vietnamese textarea editor */}
+                  {blk.type === 'text' && isEditing && (
+                    <textarea
+                      autoFocus
+                      value={blk.text ?? ''}
+                      onChange={(e) => handleTextChange(blk, e.target.value)}
+                      onBlur={() => {
+                        setEditingBlockId(null);
+                        onUpdateBlocks(latestBlocksRef.current, true, null);
+                      }}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === 'Escape') {
+                          setEditingBlockId(null);
+                          onUpdateBlocks(latestBlocksRef.current, true, null);
+                        }
+                      }}
+                      className="h-full w-full resize-none border-0 bg-white/95 p-0 outline-none focus:ring-2 focus:ring-blue-600"
+                      style={{
+                        fontFamily: cssFontFamily(blk.fontFamily),
+                        fontSize: (blk.fontSize ?? 11) * zoom,
+                        fontWeight: blk.bold ? 700 : 400,
+                        fontStyle: blk.italic ? 'italic' : 'normal',
+                        color: blk.textColor || '#111827',
+                        textAlign: blk.textAlign || 'left',
+                        lineHeight: blk.lineHeight ?? 1.25,
+                      }}
+                    />
+                  )}
+
+                  {/* Lock indicator */}
+                  {blk.locked && (showOutlines || isSelected) && (
+                    <span
+                      className="pointer-events-none absolute -right-2 -top-2 flex h-4 w-4 items-center justify-center rounded-full bg-amber-600 text-white"
+                      title="Khối đang khóa"
+                    >
+                      <Lock className="h-2.5 w-2.5" />
+                    </span>
+                  )}
+
+                  {/* Resize handles */}
+                  {isSelected &&
+                    !blk.locked &&
+                    !isEditing &&
+                    selectedBlockIds.length === 1 &&
+                    HANDLES.map((hd) => (
+                      <div
+                        key={hd.dir}
+                        onPointerDown={(e) => handleHandlePointerDown(e, blk, hd.dir)}
+                        className={`absolute h-2.5 w-2.5 rounded-[1px] border border-blue-700 bg-white ${hd.className}`}
+                      />
+                    ))}
+                </div>
+              );
+            })}
+
+            {/* Redaction preview overlay for modified/hidden/moved extracted blocks */}
+            {showRedactionPreview &&
+              page.blocks.map((blk) => {
+                if (blk.origin !== 'extracted' || !blk.originalRect) return null;
+                if (!blk.needsRedaction && !blk.hidden && !blk.modified) return null;
+                return (
+                  <div
+                    key={`rprev_${blk.id}`}
+                    className="redact-hatch pointer-events-none absolute z-50"
+                    style={{
+                      left: blk.originalRect.x * zoom,
+                      top: blk.originalRect.y * zoom,
+                      width: blk.originalRect.width * zoom,
+                      height: blk.originalRect.height * zoom,
+                    }}
+                    title="Vùng gốc sẽ bị xóa vĩnh viễn khi Xuất sạch"
+                  />
+                );
+              })}
+
+            {/* Header lock guide */}
+            {page.headerLockY !== null && (
+              <div
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  const pt = clientToPt(e.clientX, e.clientY);
+                  setDragState({
+                    kind: 'drag-header',
+                    startClientX: e.clientX,
+                    startClientY: e.clientY,
+                    startPtX: pt.x,
+                    startPtY: pt.y,
+                    currPtX: pt.x,
+                    currPtY: pt.y,
+                  });
+                }}
+                style={{ top: page.headerLockY * zoom }}
+                className="absolute inset-x-0 z-30 h-px cursor-ns-resize border-t-2 border-dashed border-amber-500"
+              >
+                <span className="absolute right-1 -top-4 rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                  Giới hạn đầu trang
+                </span>
+              </div>
+            )}
+
+            {/* Footer lock guide */}
+            {page.footerLockY !== null && (
+              <div
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  const pt = clientToPt(e.clientX, e.clientY);
+                  setDragState({
+                    kind: 'drag-footer',
+                    startClientX: e.clientX,
+                    startClientY: e.clientY,
+                    startPtX: pt.x,
+                    startPtY: pt.y,
+                    currPtX: pt.x,
+                    currPtY: pt.y,
+                  });
+                }}
+                style={{ top: page.footerLockY * zoom }}
+                className="absolute inset-x-0 z-30 h-px cursor-ns-resize border-t-2 border-dashed border-amber-500"
+              >
+                <span className="absolute right-1 top-1 rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                  Giới hạn chân trang
+                </span>
+              </div>
+            )}
+
+            {/* Smart alignment snap guides */}
+            {snapGuides.map((g, i) =>
+              g.axis === 'x' ? (
+                <div
+                  key={`gx_${i}`}
+                  className="pointer-events-none absolute inset-y-0 z-50 w-px bg-blue-600"
+                  style={{ left: g.position * zoom }}
+                />
+              ) : (
+                <div
+                  key={`gy_${i}`}
+                  className="pointer-events-none absolute inset-x-0 z-50 h-px bg-blue-600"
+                  style={{ top: g.position * zoom }}
+                />
+              )
+            )}
+
+            {/* Active drag marquee */}
+            {marqueeRect && (
+              <div
+                className={`pointer-events-none absolute z-50 border ${
+                  activeTool === 'cut-image'
+                    ? 'border-blue-600 bg-blue-500/15'
+                    : activeTool === 'redact-box'
+                    ? 'border-red-600 bg-red-500/20 border-dashed'
+                    : activeTool === 'rect-add'
+                    ? 'border-slate-700 bg-slate-500/10'
+                    : 'border-blue-500 bg-blue-500/10'
+                }`}
+                style={{
+                  left: marqueeRect.x * zoom,
+                  top: marqueeRect.y * zoom,
+                  width: marqueeRect.width * zoom,
+                  height: marqueeRect.height * zoom,
+                }}
+              />
+            )}
+
+            {/* Eyedropper color preview chip */}
+            {activeTool === 'eyedropper' && hoverColor && (
+              <div className="pointer-events-none sticky top-2 ml-2 inline-flex items-center gap-1.5 rounded border border-slate-200 bg-white/95 px-2 py-1 text-[11px] font-mono text-slate-800 shadow-sm">
+                <span
+                  className="h-3 w-3 rounded-sm border border-slate-300"
+                  style={{ backgroundColor: hoverColor }}
+                />
+                <span>{hoverColor.toUpperCase()}</span>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
