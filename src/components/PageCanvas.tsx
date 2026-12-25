@@ -15,13 +15,14 @@ import {
   clampRect,
   computeSnapGuides,
   cssFontFamily,
+  isPositionOnlyBlock,
   makeId,
   measureTextBlockFit,
   rectsIntersect,
   rgbToHex,
   sampleBorderBackgroundColor,
 } from '../lib/layoutMath';
-import { renderSourcePageRegionToCanvas } from '../lib/pdfEngine';
+import { cutPatchFromPage, renderSourcePageRegionToCanvas } from '../lib/pdfEngine';
 
 interface PageCanvasProps {
   page: PageModel;
@@ -255,6 +256,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   });
   const latestBlocksRef = useRef<Block[]>(page.blocks);
   latestBlocksRef.current = page.blocks;
+  // Exact original-pixel previews for pushed/moved untouched extracted text blocks (never bloats undo history or IDB)
+  const [positionOnlyPreviews, setPositionOnlyPreviews] = useState<Record<string, string>>({});
+  const fetchingPreviewsRef = useRef<Set<string>>(new Set());
 
   // Full Retina DPR (up to 3x for iPhone screens) — each tile stays crisp without downscaling
   const renderScale = useMemo(() => {
@@ -291,6 +295,8 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   useEffect(() => {
     tileCanvasesRef.current.clear();
     busyTilesRef.current.clear();
+    fetchingPreviewsRef.current.clear();
+    setPositionOnlyPreviews({});
     setRenderError(null);
     setEditingBlockId(null);
   }, [page.id, page.sourceId, page.sourcePageIndex]);
@@ -705,6 +711,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
             rect: nextRect,
             overflowPolicy: b.type === 'text' ? ('grow-push' as const) : b.overflowPolicy,
             modified: true,
+            contentModified: true,
             needsRedaction: b.origin === 'extracted' ? true : b.needsRedaction,
           };
         });
@@ -1011,6 +1018,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       ...block,
       text: newText,
       modified: true,
+      contentModified: true,
       needsRedaction: block.origin === 'extracted' ? true : block.needsRedaction,
     };
 
@@ -1063,6 +1071,42 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     : activeTool !== 'select'
     ? 'cursor-crosshair'
     : 'cursor-default';
+
+  // Lazily capture exact original PDF pixels for any pushed/moved untouched extracted text block
+  useEffect(() => {
+    const needed = page.blocks.filter(
+      (b) => isPositionOnlyBlock(b) && !positionOnlyPreviews[b.id] && !fetchingPreviewsRef.current.has(b.id)
+    );
+    if (needed.length === 0) return;
+
+    let cancelled = false;
+    for (const blk of needed) {
+      const orig = blk.originalRect;
+      if (!orig) continue;
+      // Fast synchronous capture from mounted high-DPI tiles when already rendered
+      const sync = capturePatchFromTiles(orig);
+      if (sync) {
+        setPositionOnlyPreviews((prev) => ({ ...prev, [blk.id]: sync.asset.dataUrl }));
+        continue;
+      }
+      fetchingPreviewsRef.current.add(blk.id);
+      cutPatchFromPage(page.sourceId, page.sourcePageIndex, orig, 3)
+        .then(({ asset }) => {
+          if (!cancelled) {
+            setPositionOnlyPreviews((prev) => ({ ...prev, [blk.id]: asset.dataUrl }));
+          }
+        })
+        .catch(() => {
+          // leave linesMeta fallback
+        })
+        .finally(() => {
+          fetchingPreviewsRef.current.delete(blk.id);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [page.blocks, page.sourceId, page.sourcePageIndex, positionOnlyPreviews]);
 
   const visibleBlocks = [...page.blocks].sort((a, b) => a.zIndex - b.zIndex);
 
@@ -1268,22 +1312,64 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
                     )}
 
                   {/* Modified / user text block content */}
-                  {blk.type === 'text' && shouldRenderContent && !isEditing && (
-                    <div
-                      className="h-full w-full overflow-hidden whitespace-pre-wrap break-words pointer-events-none"
-                      style={{
-                        fontFamily: cssFontFamily(blk.fontFamily),
-                        fontSize: effectiveFontSize * zoom,
-                        fontWeight: blk.bold ? 700 : 400,
-                        fontStyle: blk.italic ? 'italic' : 'normal',
-                        color: blk.textColor || '#111827',
-                        textAlign: blk.textAlign || 'left',
-                        lineHeight: blk.lineHeight ?? 1.25,
-                      }}
-                    >
-                      {blk.text}
-                    </div>
-                  )}
+                  {blk.type === 'text' && shouldRenderContent && !isEditing && (() => {
+                    if (isPositionOnlyBlock(blk)) {
+                      const previewUrl = positionOnlyPreviews[blk.id];
+                      if (previewUrl) {
+                        return (
+                          <img
+                            src={previewUrl}
+                            alt={blk.text ?? ''}
+                            draggable={false}
+                            className="h-full w-full object-fill pointer-events-none"
+                          />
+                        );
+                      }
+                      if (blk.linesMeta && blk.linesMeta.length > 0 && blk.originalRect) {
+                        const ox = blk.originalRect.x;
+                        const oy = blk.originalRect.y;
+                        return (
+                          <div className="relative h-full w-full pointer-events-none">
+                            {blk.linesMeta.map((ln, li) => (
+                              <div
+                                key={li}
+                                className="absolute whitespace-pre"
+                                style={{
+                                  left: (ln.rect.x - ox) * zoom,
+                                  top: (ln.rect.y - oy) * zoom,
+                                  fontFamily: cssFontFamily(blk.fontFamily),
+                                  fontSize: (ln.fontSize || blk.fontSize || 11) * zoom,
+                                  fontWeight: blk.bold ? 700 : 400,
+                                  fontStyle: blk.italic ? 'italic' : 'normal',
+                                  color: blk.textColor || '#111827',
+                                  lineHeight: 1.15,
+                                }}
+                              >
+                                {ln.text}
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      }
+                    }
+
+                    return (
+                      <div
+                        className="h-full w-full overflow-visible whitespace-pre-wrap break-words pointer-events-none"
+                        style={{
+                          fontFamily: cssFontFamily(blk.fontFamily),
+                          fontSize: effectiveFontSize * zoom,
+                          fontWeight: blk.bold ? 700 : 400,
+                          fontStyle: blk.italic ? 'italic' : 'normal',
+                          color: blk.textColor || '#111827',
+                          textAlign: blk.textAlign || 'left',
+                          lineHeight: blk.lineHeight ?? 1.25,
+                        }}
+                      >
+                        {blk.text}
+                      </div>
+                    );
+                  })()}
 
                   {/* Inline Vietnamese textarea editor */}
                   {blk.type === 'text' && isEditing && (

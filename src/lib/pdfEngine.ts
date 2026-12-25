@@ -13,6 +13,7 @@ import type {
 } from '../types/pdf';
 import {
   hexToRgbNorm,
+  isPositionOnlyBlock,
   makeId,
   mapPdfFontToFamily,
   normalizeRotation,
@@ -23,6 +24,8 @@ import {
 
 // Runtime registry of original source PDF bytes (never duplicated in React history)
 const sourceBytesRegistry = new Map<string, Uint8Array>();
+// In-memory-only password registry — NEVER persisted to IndexedDB or disk
+const sourcePasswordRegistry = new Map<string, string>();
 
 let mupdfModulePromise: Promise<typeof import('mupdf')> | null = null;
 const fontBytesCache = new Map<string, ArrayBuffer>();
@@ -42,11 +45,68 @@ export function getSourceBytes(sourceId: string): Uint8Array | undefined {
   return sourceBytesRegistry.get(sourceId);
 }
 
+export function registerSourcePassword(sourceId: string, password: string): void {
+  sourcePasswordRegistry.set(sourceId, password);
+}
+
+export function clearSourcePassword(sourceId: string): void {
+  sourcePasswordRegistry.delete(sourceId);
+}
+
+export function hasSourcePassword(sourceId: string): boolean {
+  return sourcePasswordRegistry.has(sourceId);
+}
+
 export function clearUnusedSources(activeIds: Set<string>): void {
   for (const k of sourceBytesRegistry.keys()) {
     if (!activeIds.has(k)) {
       sourceBytesRegistry.delete(k);
+      sourcePasswordRegistry.delete(k);
     }
+  }
+}
+
+/**
+ * Single centralized helper to open a registered source PDF and re-authenticate
+ * using the in-memory password if the file is encrypted.
+ */
+function openAuthenticatedDocument(
+  mupdf: typeof import('mupdf'),
+  sourceId: string
+): import('mupdf').Document {
+  const bytes = getSourceBytes(sourceId);
+  if (!bytes) throw new Error('Không tìm thấy dữ liệu PDF gốc.');
+  const doc = mupdf.Document.openDocument(bytes, 'application/pdf');
+  if (doc.needsPassword()) {
+    const pw = sourcePasswordRegistry.get(sourceId);
+    if (!pw || !doc.authenticatePassword(pw)) {
+      doc.destroy();
+      throw new Error('Cần nhập đúng mật khẩu để mở hoặc xuất file PDF này.');
+    }
+  }
+  return doc;
+}
+
+/** Check whether raw PDF bytes require a password */
+export async function checkPdfNeedsPassword(bytes: Uint8Array): Promise<boolean> {
+  const mupdf = await getMuPDF();
+  const doc = mupdf.Document.openDocument(bytes.slice(), 'application/pdf');
+  try {
+    return doc.needsPassword();
+  } finally {
+    doc.destroy();
+  }
+}
+
+/** Verify a password against raw PDF bytes */
+export async function verifyPdfPassword(bytes: Uint8Array, password: string): Promise<boolean> {
+  const mupdf = await getMuPDF();
+  const doc = mupdf.Document.openDocument(bytes.slice(), 'application/pdf');
+  try {
+    if (!doc.needsPassword()) return true;
+    return doc.authenticatePassword(password) > 0;
+  } finally {
+    doc.destroy();
   }
 }
 
@@ -170,11 +230,8 @@ export async function renderSourcePageToDataUrl(
   scale = 1.5,
   addedRotation = 0
 ): Promise<{ dataUrl: string; width: number; height: number; canvas: HTMLCanvasElement }> {
-  const bytes = getSourceBytes(sourceId);
-  if (!bytes) throw new Error('Không tìm thấy dữ liệu PDF gốc.');
-
   const mupdf = await getMuPDF();
-  const doc = mupdf.Document.openDocument(bytes, 'application/pdf');
+  const doc = openAuthenticatedDocument(mupdf, sourceId);
   try {
     const page = doc.loadPage(pageIndex);
     try {
@@ -239,11 +296,8 @@ export async function renderSourcePageToCanvas(
   canvas: HTMLCanvasElement,
   scale: number
 ): Promise<number> {
-  const bytes = getSourceBytes(sourceId);
-  if (!bytes) throw new Error('Không tìm thấy dữ liệu PDF gốc.');
-
   const mupdf = await getMuPDF();
-  const doc = mupdf.Document.openDocument(bytes, 'application/pdf');
+  const doc = openAuthenticatedDocument(mupdf, sourceId);
   try {
     const page = doc.loadPage(pageIndex);
     try {
@@ -299,11 +353,8 @@ export async function renderSourcePageRegionToCanvas(
   regionPt: Rect,
   scale: number
 ): Promise<number> {
-  const bytes = getSourceBytes(sourceId);
-  if (!bytes) throw new Error('Không tìm thấy dữ liệu PDF gốc.');
-
   const mupdf = await getMuPDF();
-  const doc = mupdf.Document.openDocument(bytes, 'application/pdf');
+  const doc = openAuthenticatedDocument(mupdf, sourceId);
   try {
     const page = doc.loadPage(pageIndex);
     try {
@@ -375,11 +426,8 @@ export async function cutPatchFromPage(
   rectPt: Rect,
   dpiScale = 3
 ): Promise<{ asset: AssetEntry; holeColor: string }> {
-  const bytes = getSourceBytes(sourceId);
-  if (!bytes) throw new Error('Không tìm thấy dữ liệu PDF gốc.');
-
   const mupdf = await getMuPDF();
-  const doc = mupdf.Document.openDocument(bytes, 'application/pdf');
+  const doc = openAuthenticatedDocument(mupdf, sourceId);
   try {
     const page = doc.loadPage(pageIndex);
     try {
@@ -494,7 +542,8 @@ export async function openPdfFile(
   const doc = mupdf.Document.openDocument(safeBytes, 'application/pdf');
 
   try {
-    if (doc.needsPassword()) {
+    const isEncrypted = doc.needsPassword();
+    if (isEncrypted) {
       if (!password) {
         return {
           sourceInfo: {
@@ -504,6 +553,7 @@ export async function openPdfFile(
             sizeBytes: safeBytes.byteLength,
             hasSignaturesWarning: false,
             hasFormWarning: false,
+            isEncrypted: true,
           },
           pages: [],
           needsPassword: true,
@@ -517,6 +567,9 @@ export async function openPdfFile(
 
     const sourceId = makeId('src');
     registerSourceBytes(sourceId, safeBytes);
+    if (isEncrypted && password) {
+      registerSourcePassword(sourceId, password);
+    }
 
     let hasSignaturesWarning = false;
     let hasFormWarning = false;
@@ -1024,6 +1077,7 @@ export async function openPdfFile(
         sizeBytes: safeBytes.byteLength,
         hasSignaturesWarning,
         hasFormWarning,
+        isEncrypted,
       },
       pages,
     };
@@ -1109,19 +1163,47 @@ export async function exportProjectToPdf(
   const getSrcPdfDoc = (sourceId: string): import('mupdf').PDFDocument => {
     const existing = srcDocCache.get(sourceId);
     if (existing) return existing;
-    const bytes = getSourceBytes(sourceId);
-    if (!bytes) throw new Error('Thiếu dữ liệu PDF gốc cho một số trang.');
-    const opened = mupdf.Document.openDocument(bytes, 'application/pdf').asPDF();
+    const opened = openAuthenticatedDocument(mupdf, sourceId).asPDF();
     if (!opened) throw new Error('Tệp nguồn không phải định dạng PDF hợp lệ.');
     srcDocCache.set(sourceId, opened);
     return opened;
   };
+
+  // Serialize decrypted/unredacted source docs that contain pushed-only text blocks
+  // so pdf-lib can embed exact clipped vector regions (original font + line breaks + selectable text).
+  const unredactedSourceBytes = new Map<string, Uint8Array>();
 
   let intermediateBytes: Uint8Array;
   try {
     for (let i = 0; i < project.pages.length; i++) {
       const pm = project.pages[i];
       const srcDoc = getSrcPdfDoc(pm.sourceId);
+
+      if (
+        !unredactedSourceBytes.has(pm.sourceId) &&
+        pm.blocks.some((b) => isPositionOnlyBlock(b))
+      ) {
+        try {
+          const cleanBuf = srcDoc.saveToBuffer('garbage,compress,encrypt=none');
+          try {
+            unredactedSourceBytes.set(pm.sourceId, cleanBuf.asUint8Array().slice());
+          } finally {
+            cleanBuf.destroy();
+          }
+        } catch {
+          try {
+            const plainBuf = srcDoc.saveToBuffer('garbage,compress');
+            try {
+              unredactedSourceBytes.set(pm.sourceId, plainBuf.asUint8Array().slice());
+            } finally {
+              plainBuf.destroy();
+            }
+          } catch {
+            // fallback to linesMeta rendering in step 2
+          }
+        }
+      }
+
       destDoc.graftPage(-1, srcDoc, pm.sourcePageIndex);
 
       if (options.mode === 'clean') {
@@ -1130,17 +1212,17 @@ export async function exportProjectToPdf(
           const pdfPage = destDoc.loadPage(i) as import('mupdf').PDFPage;
           try {
             const bounds = pdfPage.getBounds();
-            // Map top-left visual coordinates back into MuPDF page bounds
+            // Map top-left visual coordinates back into MuPDF page bounds.
+            // Note: MuPDF 1.28.6 forbids setInteriorColor on Redact annots ("no IC property");
+            // background fill colors are painted cleanly by pdf-lib in step 2 right behind new content.
             for (const z of zones) {
               const annot = pdfPage.createAnnotation('Redact');
-              const [r, g, b] = hexToRgbNorm(z.fillColor);
               annot.setRect([
                 bounds[0] + z.rect.x,
                 bounds[1] + z.rect.y,
                 bounds[0] + z.rect.x + z.rect.width,
                 bounds[1] + z.rect.y + z.rect.height,
               ]);
-              annot.setInteriorColor([r, g, b]);
             }
             const imgMethod = options.redactImagesOnClean
               ? mupdf.PDFPage.REDACT_IMAGE_PIXELS
@@ -1188,7 +1270,8 @@ export async function exportProjectToPdf(
       }
     }
 
-    const buf = destDoc.saveToBuffer('garbage,compress,clean');
+    // Always use decrypt when available in case an encrypted doc slipped through without clean redactions
+    const buf = destDoc.saveToBuffer('garbage,compress,clean,encrypt=none');
     try {
       intermediateBytes = buf.asUint8Array().slice();
     } finally {
@@ -1206,8 +1289,22 @@ export async function exportProjectToPdf(
   }
 
   // Step 2: pdf-lib + fontkit overlays crisp selectable Unicode Vietnamese text, patches, signatures, and shapes
-  const outDoc = await PDFLibDoc.load(intermediateBytes, { updateMetadata: false });
+  const outDoc = await PDFLibDoc.load(intermediateBytes, { updateMetadata: false, ignoreEncryption: true });
   outDoc.registerFontkit(fontkit);
+
+  const loadedSrcLibDocs = new Map<string, PDFLibDoc>();
+  const getSrcLibDoc = async (sourceId: string): Promise<PDFLibDoc | null> => {
+    if (loadedSrcLibDocs.has(sourceId)) return loadedSrcLibDocs.get(sourceId)!;
+    const raw = unredactedSourceBytes.get(sourceId);
+    if (!raw) return null;
+    try {
+      const d = await PDFLibDoc.load(raw, { updateMetadata: false, ignoreEncryption: true });
+      loadedSrcLibDocs.set(sourceId, d);
+      return d;
+    } catch {
+      return null;
+    }
+  };
 
   const embeddedFonts = new Map<string, Awaited<ReturnType<typeof outDoc.embedFont>>>();
   const getEmbeddedFont = async (family: FontFamilyId, bold: boolean, italic: boolean) => {
@@ -1286,20 +1383,23 @@ export async function exportProjectToPdf(
       };
     };
 
-    // 1. In overlay mode (or to cleanly cover holes), paint background rects over modified/hidden/cut original rects
-    if (options.mode === 'overlay') {
-      const zones = getEffectiveRedactionsForPage(pm, 0);
-      for (const z of zones) {
-        const mapped = mapRectToPdf(z.rect);
-        const [r, g, b] = hexToRgbNorm(z.fillColor);
-        pdfPage.drawRectangle({
-          x: mapped.x,
-          y: mapped.y,
-          width: mapped.width,
-          height: mapped.height,
-          color: rgb(r, g, b),
-        });
-      }
+    // 1. Paint matched background colors over modified/hidden/cut original rects in BOTH overlay and clean modes
+    //    (In clean mode, MuPDF already permanently scrubbed underlying text/pixels; this restores exact bg color.)
+    const zones = getEffectiveRedactionsForPage(
+      pm,
+      options.mode === 'clean' ? options.redactMarginPt : 0
+    );
+    for (const z of zones) {
+      const mapped = mapRectToPdf(z.rect);
+      const [r, g, b] = hexToRgbNorm(z.fillColor);
+      pdfPage.drawRectangle({
+        x: mapped.x,
+        y: mapped.y,
+        width: mapped.width,
+        height: mapped.height,
+        color: rgb(r, g, b),
+        rotate: mapped.rotate,
+      });
     }
 
     // 2. Sort visible user/modified blocks by zIndex
@@ -1360,6 +1460,67 @@ export async function exportProjectToPdf(
       }
 
       if (blk.type === 'text') {
+        // Preserve EXACT original vector font, line breaks, spacing, and selectable text
+        // for blocks that were only pushed/moved without editing text/style/dimensions.
+        if (isPositionOnlyBlock(blk) && blk.originalRect) {
+          const orig = blk.originalRect;
+          let drewExactVector = false;
+          try {
+            const srcLibDoc = await getSrcLibDoc(pm.sourceId);
+            const rawSrcPage = srcLibDoc?.getPage(pm.sourcePageIndex);
+            if (rawSrcPage) {
+              const mb = rawSrcPage.getCropBox?.() ?? rawSrcPage.getMediaBox();
+              const pad = 1.5;
+              const left = Math.max(mb.x, mb.x + orig.x - pad);
+              const right = Math.min(mb.x + mb.width, mb.x + orig.x + orig.width + pad);
+              const bottom = Math.max(mb.y, mb.y + mb.height - (orig.y + orig.height) - pad);
+              const top = Math.min(mb.y + mb.height, mb.y + mb.height - orig.y + pad);
+              const embedded = await outDoc.embedPage(rawSrcPage, { left, bottom, right, top });
+              const drawRect: Rect = {
+                x: blk.rect.x - (orig.x - (left - mb.x)),
+                y: blk.rect.y - (orig.y - (mb.y + mb.height - top)),
+                width: right - left,
+                height: top - bottom,
+              };
+              const mapped = mapRectToPdf(drawRect);
+              pdfPage.drawPage(embedded, {
+                x: mapped.x,
+                y: mapped.y,
+                width: mapped.width,
+                height: mapped.height,
+                rotate: mapped.rotate,
+              });
+              drewExactVector = true;
+            }
+          } catch {
+            drewExactVector = false;
+          }
+
+          if (drewExactVector) continue;
+
+          // Fallback: draw each original line at its exact original offset with NO re-wrapping & NO clipping
+          if (blk.linesMeta && blk.linesMeta.length > 0) {
+            const dxShift = blk.rect.x - orig.x;
+            const dyShift = blk.rect.y - orig.y;
+            const family: FontFamilyId = blk.fontFamily ?? 'noto-sans';
+            const font = await getEmbeddedFont(family, !!blk.bold, !!blk.italic);
+            const [tr, tg, tb] = hexToRgbNorm(blk.textColor || '#111827');
+            for (const ln of blk.linesMeta) {
+              if (!ln.text) continue;
+              const sz = ln.fontSize || blk.fontSize || 11;
+              const baseTop = ln.rect.y + dyShift + sz * 0.85;
+              pdfPage.drawText(ln.text, {
+                x: ln.rect.x + dxShift,
+                y: pageH - baseTop,
+                size: sz,
+                font,
+                color: rgb(tr, tg, tb),
+              });
+            }
+            continue;
+          }
+        }
+
         const text = blk.text ?? '';
         const bgMode = blk.backgroundMode ?? 'auto';
         if (bgMode !== 'transparent') {
@@ -1371,6 +1532,7 @@ export async function exportProjectToPdf(
             width: bgMapped.width,
             height: bgMapped.height,
             color: rgb(br, bg, bb),
+            rotate: bgMapped.rotate,
           });
         }
 
@@ -1449,10 +1611,10 @@ export async function createSampleVietnamesePdf(): Promise<Uint8Array> {
   // Page 1 — Vietnamese structured memo with two columns + footer
   const p1 = doc.addPage([595.28, 841.89]);
   p1.drawRectangle({ x: 48, y: 748, width: 499, height: 50, color: rgb(0.95, 0.96, 0.98) });
-  p1.drawText('THÔNG BÁO NỘI BỘ — MẪU THỬ PDF KHỐI', {
+  p1.drawText('THÔNG BÁO NỘI BỘ — MẪU THỬ PDF OFFLINE EDITOR', {
     x: 62,
     y: 776,
-    size: 15,
+    size: 14,
     font: bold,
     color: rgb(0.06, 0.09, 0.16),
   });

@@ -1,7 +1,15 @@
-import { get, set } from 'idb-keyval';
-import type { SignatureItem } from '../types/pdf';
+import { del, get, set } from 'idb-keyval';
+import type {
+  RecentDocumentMeta,
+  SavedDocumentRecord,
+  SignatureItem,
+} from '../types/pdf';
 
 const SIGNATURES_KEY = 'pdfkhoi_signatures_v1';
+const RECENT_LIST_KEY = 'pdf_offline_editor_recent_v1';
+const ACTIVE_DOC_KEY = 'pdf_offline_editor_active_doc_v1';
+const DOC_KEY_PREFIX = 'pdf_offline_editor_doc_v1_';
+const MAX_RECENT_DOCS = 10;
 
 export async function loadSavedSignatures(): Promise<SignatureItem[]> {
   try {
@@ -23,6 +31,122 @@ export async function deleteSignatureItem(id: string): Promise<SignatureItem[]> 
   const existing = await loadSavedSignatures();
   const next = existing.filter((s) => s.id !== id);
   await set(SIGNATURES_KEY, next);
+  return next;
+}
+
+function docKey(id: string): string {
+  return `${DOC_KEY_PREFIX}${id}`;
+}
+
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: number; message?: string };
+  return (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014 ||
+    (typeof e.message === 'string' && /quota|storage.*full|dung lượng/i.test(e.message))
+  );
+}
+
+export async function loadRecentDocuments(): Promise<RecentDocumentMeta[]> {
+  try {
+    const list = await get<RecentDocumentMeta[]>(RECENT_LIST_KEY);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getActiveDocumentId(): Promise<string | null> {
+  try {
+    const id = await get<string | null>(ACTIVE_DOC_KEY);
+    return typeof id === 'string' && id.length > 0 ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setActiveDocumentId(id: string | null): Promise<void> {
+  try {
+    if (id) await set(ACTIVE_DOC_KEY, id);
+    else await del(ACTIVE_DOC_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Save a full project snapshot (source PDF bytes, pages, edits, assets) to IndexedDB.
+ * NEVER stores passwords. Keeps at most MAX_RECENT_DOCS entries and deletes evicted records.
+ */
+export async function saveDocumentToIDB(
+  record: SavedDocumentRecord
+): Promise<RecentDocumentMeta[]> {
+  const totalBytes = record.sources.reduce((sum, s) => sum + s.bytes.byteLength, 0);
+  const meta: RecentDocumentMeta = {
+    id: record.id,
+    title: record.title,
+    pageCount: record.pages.length,
+    updatedAt: record.updatedAt,
+    sizeBytes: totalBytes,
+    isEncrypted: record.sources.some((s) => !!s.info.isEncrypted),
+  };
+
+  try {
+    await set(docKey(record.id), record);
+    const existing = await loadRecentDocuments();
+    const merged = [meta, ...existing.filter((item) => item.id !== record.id)];
+    const kept = merged.slice(0, MAX_RECENT_DOCS);
+    const evicted = merged.slice(MAX_RECENT_DOCS);
+    await set(RECENT_LIST_KEY, kept);
+    await set(ACTIVE_DOC_KEY, record.id);
+    for (const old of evicted) {
+      try {
+        await del(docKey(old.id));
+      } catch {
+        // ignore eviction cleanup errors
+      }
+    }
+    return kept;
+  } catch (err) {
+    if (isQuotaError(err)) {
+      throw new Error(
+        'Bộ nhớ trình duyệt đã đầy — hãy xóa bớt file trong danh sách Gần đây để tiếp tục tự lưu.'
+      );
+    }
+    throw new Error(err instanceof Error ? err.message : 'Không thể lưu tài liệu vào trình duyệt.');
+  }
+}
+
+export async function loadDocumentFromIDB(id: string): Promise<SavedDocumentRecord | null> {
+  try {
+    const rec = await get<SavedDocumentRecord>(docKey(id));
+    if (!rec || !Array.isArray(rec.pages) || !Array.isArray(rec.sources)) return null;
+    return rec;
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteDocumentFromIDB(id: string): Promise<RecentDocumentMeta[]> {
+  try {
+    await del(docKey(id));
+  } catch {
+    // ignore
+  }
+  const existing = await loadRecentDocuments();
+  const next = existing.filter((item) => item.id !== id);
+  try {
+    await set(RECENT_LIST_KEY, next);
+    const activeId = await getActiveDocumentId();
+    if (activeId === id) {
+      await setActiveDocumentId(null);
+    }
+  } catch {
+    // ignore
+  }
   return next;
 }
 

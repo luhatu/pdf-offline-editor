@@ -7,12 +7,14 @@ import {
   Bold,
   Combine,
   Copy,
+  Eye,
   Italic,
   Layers,
   Lock,
   Pipette,
   RotateCcw,
   Scissors,
+  ShieldAlert,
   SplitSquareVertical,
   Trash2,
   Unlock,
@@ -22,6 +24,8 @@ import type {
   BackgroundMode,
   Block,
   FontFamilyId,
+  LayoutWarning,
+  MoveMode,
   OverflowPolicy,
   PageModel,
   TextAlign,
@@ -32,8 +36,20 @@ const WORD_FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 4
 
 interface InspectorPanelProps {
   page: PageModel;
+  pageNumber: number;
+  totalPages: number;
+  warnings: LayoutWarning[];
+  moveMode: MoveMode;
+  showOutlines: boolean;
+  showRedactionPreview: boolean;
   selectedBlocks: Block[];
   matchStyleSourceMode: boolean;
+  onChangeMoveMode: (mode: MoveMode) => void;
+  onToggleOutlines: () => void;
+  onToggleRedactionPreview: () => void;
+  onUpdateLocks: (headerY: number | null, footerY: number | null) => void;
+  onClearPageRedactions: () => void;
+  onSelectWarningBlock: (blockId: string) => void;
   onStartEyedropper: () => void;
   onToggleMatchStyle: () => void;
   onUpdateBlock: (blockId: string, patch: Partial<Block>, pushHistory?: boolean) => void;
@@ -44,13 +60,25 @@ interface InspectorPanelProps {
   onConvertBlockToPatch: (blockId: string) => void;
   onResetBlockRect: (blockId: string) => void;
   onChangeZOrder: (blockId: string, dir: 'front' | 'back') => void;
-  onClose: () => void;
+  onClose?: () => void;
 }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   page,
+  pageNumber,
+  totalPages,
+  warnings,
+  moveMode,
+  showOutlines,
+  showRedactionPreview,
   selectedBlocks,
   matchStyleSourceMode,
+  onChangeMoveMode,
+  onToggleOutlines,
+  onToggleRedactionPreview,
+  onUpdateLocks,
+  onClearPageRedactions,
+  onSelectWarningBlock,
   onStartEyedropper,
   onToggleMatchStyle,
   onUpdateBlock,
@@ -64,39 +92,217 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onClose,
 }) => {
   const single = selectedBlocks.length === 1 ? selectedBlocks[0] : null;
+  const redactCount =
+    page.redactions.filter((r) => r.enabled).length +
+    page.blocks.filter(
+      (b) => b.origin === 'extracted' && (b.modified || b.hidden || b.needsRedaction)
+    ).length;
 
   return (
-    <aside className="flex h-full w-[292px] max-w-[90vw] shrink-0 flex-col border-l border-slate-200 bg-white shadow-xl">
-      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5">
+    <aside className="flex max-h-[72dvh] w-full flex-col rounded-t-2xl border-t border-slate-200 bg-white shadow-2xl pb-[env(safe-area-inset-bottom)] lg:h-full lg:max-h-none lg:w-[292px] lg:rounded-none lg:border-t-0 lg:border-l lg:shadow-none lg:pb-0 shrink-0">
+      <div className="flex justify-center pt-2 pb-1 lg:hidden" aria-hidden="true">
+        <span className="h-1 w-10 rounded-full bg-slate-300" />
+      </div>
+      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2">
         <h2 className="text-xs font-semibold text-slate-900">
-          {selectedBlocks.length === 0
-            ? 'Chỉnh khối'
-            : selectedBlocks.length === 1
-            ? single?.type === 'text'
-              ? 'Khối văn bản'
-              : single?.type === 'image-patch'
-              ? single.origin === 'extracted'
-                ? 'Khối hình (từ PDF)'
-                : 'Mảnh ảnh cắt'
-              : single?.type === 'image'
-              ? 'Ảnh / Chữ ký'
-              : 'Khung hình'
-            : `Đang chọn ${selectedBlocks.length} khối`}
+          {selectedBlocks.length === 0 ? (
+            <>
+              Thuộc tính trang{' '}
+              <span className="font-mono font-normal text-slate-500 tabular-nums">
+                ({pageNumber}/{totalPages})
+              </span>
+            </>
+          ) : selectedBlocks.length === 1 ? (
+            single?.type === 'text' ? (
+              'Khối văn bản'
+            ) : single?.type === 'image-patch' ? (
+              single.origin === 'extracted' ? 'Khối hình (từ PDF)' : 'Mảnh ảnh cắt'
+            ) : single?.type === 'image' ? (
+              'Ảnh / Chữ ký'
+            ) : (
+              'Khung hình'
+            )
+          ) : (
+            `Đang chọn ${selectedBlocks.length} khối`
+          )}
         </h2>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
-          aria-label="Đóng bảng chỉnh khối"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+            aria-label="Đóng bảng thuộc tính"
+            title="Đóng bảng thuộc tính"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
       <div className="thin-scroll flex-1 overflow-y-auto divide-y divide-slate-100">
         {selectedBlocks.length === 0 && (
-          <div className="p-6 text-center text-xs leading-relaxed text-slate-500">
-            Nhấn chọn một khối chữ hoặc khối hình trên trang để chỉnh sửa nội dung, cỡ chữ, màu nền hoặc xóa.
+          <div className="divide-y divide-slate-100 text-xs">
+            {/* Move mode */}
+            <section className="p-4 space-y-2">
+              <span className="text-[11px] font-semibold text-slate-700">Chế độ dời & giãn khối</span>
+              <div className="grid grid-cols-3 gap-1 rounded-md bg-slate-100 p-0.5">
+                {(
+                  [
+                    { id: 'only', label: 'Chỉ khối' },
+                    { id: 'push-column', label: 'Đẩy cột' },
+                    { id: 'push-page', label: 'Đẩy trang' },
+                  ] as Array<{ id: MoveMode; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChangeMoveMode(opt.id)}
+                    className={`min-h-[36px] lg:min-h-0 rounded px-1.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      moveMode === opt.id
+                        ? 'bg-white text-blue-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-500">
+                {moveMode === 'only'
+                  ? 'Chỉ thay đổi khối đang chọn.'
+                  : moveMode === 'push-column'
+                  ? 'Đẩy các khối bên dưới cùng cột (dừng ở vùng khóa).'
+                  : 'Đẩy mọi khối bên dưới trên trang (dừng ở vùng khóa).'}
+              </p>
+            </section>
+
+            {/* Display & Locks */}
+            <section className="p-4 space-y-3">
+              <span className="text-[11px] font-semibold text-slate-700">Hiển thị & vùng bảo vệ</span>
+              <label className="flex min-h-[32px] lg:min-h-0 items-center justify-between text-slate-700 cursor-pointer">
+                <span className="flex items-center gap-1.5">
+                  <Eye className="h-3.5 w-3.5 text-slate-400" />
+                  Hiện khung viền khối
+                </span>
+                <input
+                  type="checkbox"
+                  checked={showOutlines}
+                  onChange={onToggleOutlines}
+                  className="h-4 w-4 accent-blue-700"
+                />
+              </label>
+              <label className="flex min-h-[32px] lg:min-h-0 items-center justify-between text-slate-700 cursor-pointer">
+                <span className="flex items-center gap-1.5">
+                  <ShieldAlert className="h-3.5 w-3.5 text-red-500" />
+                  Xem trước vùng xóa sạch
+                </span>
+                <input
+                  type="checkbox"
+                  checked={showRedactionPreview}
+                  onChange={onToggleRedactionPreview}
+                  className="h-4 w-4 accent-red-600"
+                />
+              </label>
+              <label className="flex min-h-[32px] lg:min-h-0 items-center justify-between text-slate-700 cursor-pointer">
+                <span>Khóa đầu trang (Header)</span>
+                <input
+                  type="checkbox"
+                  checked={page.headerLockY !== null}
+                  onChange={(e) =>
+                    onUpdateLocks(
+                      e.target.checked ? Math.round(page.heightPt * 0.1) : null,
+                      page.footerLockY
+                    )
+                  }
+                  className="h-4 w-4 accent-amber-600"
+                />
+              </label>
+              <label className="flex min-h-[32px] lg:min-h-0 items-center justify-between text-slate-700 cursor-pointer">
+                <span>Khóa chân trang (Footer)</span>
+                <input
+                  type="checkbox"
+                  checked={page.footerLockY !== null}
+                  onChange={(e) =>
+                    onUpdateLocks(
+                      page.headerLockY,
+                      e.target.checked ? Math.round(page.heightPt * 0.9) : null
+                    )
+                  }
+                  className="h-4 w-4 accent-amber-600"
+                />
+              </label>
+            </section>
+
+            {/* Page info */}
+            <section className="p-4 space-y-1.5 text-[11px] text-slate-500">
+              <div className="flex justify-between">
+                <span>Loại trang</span>
+                <span className="font-medium text-slate-800">
+                  {page.kind === 'scan'
+                    ? 'Ảnh scan'
+                    : page.kind === 'mixed'
+                    ? 'Hỗn hợp'
+                    : 'Có chữ gốc'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Số khối / ký tự</span>
+                <span className="font-mono text-slate-700 tabular-nums">
+                  {page.blocks.filter((b) => !b.hidden).length} / {page.charCount}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Vùng chờ xóa sạch</span>
+                <span className="font-mono font-medium text-red-700 tabular-nums">{redactCount}</span>
+              </div>
+              {page.redactions.length > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearPageRedactions}
+                  className="pt-1 font-medium text-slate-600 underline hover:text-red-700 cursor-pointer"
+                >
+                  Bỏ các vùng xóa tự vẽ trên trang
+                </button>
+              )}
+            </section>
+
+            {page.kind === 'scan' && (
+              <section className="bg-amber-50/70 p-4">
+                <div className="flex items-start gap-2 text-[11px] text-amber-900">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+                  <p className="leading-relaxed">
+                    Trang <strong>ảnh scan</strong>: kéo chuột khoanh một vùng để chọn luôn —{' '}
+                    <strong>kéo để dời</strong>, nhấn <strong>Delete để cắt</strong>, hoặc bấm{' '}
+                    <strong>Đè chữ</strong> để gõ lại trực tiếp.
+                  </p>
+                </div>
+              </section>
+            )}
+
+            {warnings.length > 0 && (
+              <section className="p-4 space-y-1.5">
+                <span className="text-[11px] font-semibold text-amber-800">
+                  Cảnh báo bố cục ({warnings.length})
+                </span>
+                <div className="space-y-1">
+                  {warnings.slice(0, 6).map((w, idx) => (
+                    <button
+                      key={`${w.blockId}_${idx}`}
+                      type="button"
+                      onClick={() => onSelectWarningBlock(w.blockId)}
+                      className="flex w-full items-start gap-1.5 rounded px-1.5 py-1.5 text-left text-[11px] text-amber-800 hover:bg-amber-50 cursor-pointer"
+                    >
+                      <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                      <span>{w.message}</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <div className="p-4 text-[11px] leading-relaxed text-slate-400">
+              Chọn một khối chữ hoặc khối hình trên trang để chỉnh nội dung, cỡ chữ, màu nền hoặc xóa.
+            </div>
           </div>
         )}
 
@@ -174,6 +380,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                               [key]: key === 'width' || key === 'height' ? Math.max(6, val) : val,
                             },
                             modified: true,
+                            contentModified:
+                              key === 'width' || key === 'height' ? true : single.contentModified,
                             needsRedaction:
                               single.origin === 'extracted' ? true : single.needsRedaction,
                           },
@@ -218,6 +426,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       {
                         text: e.target.value,
                         modified: true,
+                        contentModified: true,
                         needsRedaction:
                           single.origin === 'extracted' ? true : single.needsRedaction,
                       },
@@ -248,7 +457,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       onChange={(e) =>
                         onUpdateBlock(
                           single.id,
-                          { fontFamily: e.target.value as FontFamilyId, modified: true },
+                          { fontFamily: e.target.value as FontFamilyId, modified: true, contentModified: true },
                           true
                         )
                       }
@@ -279,6 +488,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           const patch: Partial<Block> = {
                             fontSize: nextSize,
                             modified: true,
+                            contentModified: true,
                             needsRedaction: draft.needsRedaction,
                           };
                           if ((single.overflowPolicy ?? 'grow-push') === 'grow-push') {
@@ -314,6 +524,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             const patch: Partial<Block> = {
                               fontSize: nextSize,
                               modified: true,
+                              contentModified: true,
                               needsRedaction: draft.needsRedaction,
                             };
                             if ((single.overflowPolicy ?? 'grow-push') === 'grow-push') {
@@ -343,6 +554,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             const patch: Partial<Block> = {
                               fontSize: nextSize,
                               modified: true,
+                              contentModified: true,
                               needsRedaction: draft.needsRedaction,
                             };
                             if ((single.overflowPolicy ?? 'grow-push') === 'grow-push') {
@@ -381,6 +593,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           const patch: Partial<Block> = {
                             fontSize: nextSize,
                             modified: true,
+                            contentModified: true,
                             needsRedaction: draft.needsRedaction,
                           };
                           if ((single.overflowPolicy ?? 'grow-push') === 'grow-push') {
@@ -406,24 +619,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        onUpdateBlock(single.id, { bold: !single.bold, modified: true }, true)
+                        onUpdateBlock(single.id, { bold: !single.bold, modified: true, contentModified: true }, true)
                       }
                       className={`rounded p-1.5 cursor-pointer ${
                         single.bold ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                       }`}
                       title="In đậm"
+                      aria-label="In đậm"
                     >
                       <Bold className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
                       onClick={() =>
-                        onUpdateBlock(single.id, { italic: !single.italic, modified: true }, true)
+                        onUpdateBlock(single.id, { italic: !single.italic, modified: true, contentModified: true }, true)
                       }
                       className={`rounded p-1.5 cursor-pointer ${
                         single.italic ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                       }`}
                       title="In nghiêng"
+                      aria-label="In nghiêng"
                     >
                       <Italic className="h-3.5 w-3.5" />
                     </button>
@@ -432,17 +647,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <div className="flex items-center gap-1 rounded bg-slate-100 p-0.5">
                     {(
                       [
-                        { id: 'left', icon: AlignLeft },
-                        { id: 'center', icon: AlignCenter },
-                        { id: 'right', icon: AlignRight },
-                      ] as Array<{ id: TextAlign; icon: React.ElementType }>
-                    ).map(({ id, icon: Icon }) => (
+                        { id: 'left', icon: AlignLeft, label: 'Căn trái' },
+                        { id: 'center', icon: AlignCenter, label: 'Căn giữa' },
+                        { id: 'right', icon: AlignRight, label: 'Căn phải' },
+                      ] as Array<{ id: TextAlign; icon: React.ElementType; label: string }>
+                    ).map(({ id, icon: Icon, label }) => (
                       <button
                         key={id}
                         type="button"
                         onClick={() =>
-                          onUpdateBlock(single.id, { textAlign: id, modified: true }, true)
+                          onUpdateBlock(single.id, { textAlign: id, modified: true, contentModified: true }, true)
                         }
+                        title={label}
+                        aria-label={label}
                         className={`rounded p-1.5 cursor-pointer ${
                           (single.textAlign ?? 'left') === id
                             ? 'bg-white text-blue-700 shadow-xs'
@@ -457,9 +674,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   <label className="flex items-center gap-1" title="Màu chữ">
                     <input
                       type="color"
+                      aria-label="Màu chữ"
                       value={single.textColor || '#111827'}
                       onChange={(e) =>
-                        onUpdateBlock(single.id, { textColor: e.target.value, modified: true }, true)
+                        onUpdateBlock(single.id, { textColor: e.target.value, modified: true, contentModified: true }, true)
                       }
                       className="h-7 w-7 cursor-pointer rounded border border-slate-200 bg-white p-0.5"
                     />
@@ -512,7 +730,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       key={m.id}
                       type="button"
                       onClick={() =>
-                        onUpdateBlock(single.id, { backgroundMode: m.id, modified: true }, true)
+                        onUpdateBlock(single.id, { backgroundMode: m.id, modified: true, contentModified: true }, true)
                       }
                       className={`rounded px-1 py-1 text-[11px] font-medium cursor-pointer ${
                         (single.backgroundMode ?? 'auto') === m.id
@@ -527,6 +745,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <div className="flex items-center gap-2">
                   <input
                     type="color"
+                    aria-label="Chọn màu nền che"
                     value={single.backgroundColor || '#ffffff'}
                     onChange={(e) =>
                       onUpdateBlock(
@@ -536,6 +755,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           backgroundColor: e.target.value,
                           fillHoleColor: e.target.value,
                           modified: true,
+                          contentModified: true,
                         },
                         true
                       )

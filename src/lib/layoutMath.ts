@@ -204,9 +204,21 @@ export function sampleBorderBackgroundColor(
   return rgbToHex(best.r / best.count, best.g / best.count, best.b / best.count);
 }
 
+export function isPositionOnlyBlock(b: Block): boolean {
+  if (b.origin !== 'extracted' || b.type !== 'text' || !b.originalRect) return false;
+  if (b.hidden || !b.modified || b.contentModified) return false;
+  if ((b.text ?? '') !== (b.originalText ?? '')) return false;
+  return (
+    Math.abs(b.rect.width - b.originalRect.width) < 0.75 &&
+    Math.abs(b.rect.height - b.originalRect.height) < 0.75
+  );
+}
+
 /**
  * Push other blocks vertically when a block moves or resizes downward/upward.
  * Respects locked blocks, headerLockY, and footerLockY barriers.
+ * Preserves contentModified=false on untouched extracted blocks so their original
+ * PDF font, line breaks, and size remain intact.
  */
 export function applyVerticalPush(
   blocks: Block[],

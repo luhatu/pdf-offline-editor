@@ -51,8 +51,10 @@ export interface Block {
   needsRedaction: boolean;
   /** Optional explicit background fill at originalRect when block is moved or cut */
   fillHoleColor?: string;
-  /** Whether original block content was modified (text/style/rect changed) */
+  /** Whether original block position or content was modified */
   modified: boolean;
+  /** Whether text, style, background, or dimensions were edited (false when only pushed/moved) */
+  contentModified?: boolean;
 
   // Text properties
   text?: string;
@@ -129,13 +131,34 @@ export interface SourceDocumentInfo {
   sizeBytes: number;
   hasSignaturesWarning: boolean;
   hasFormWarning: boolean;
+  isEncrypted?: boolean;
+}
+
+export interface RecentDocumentMeta {
+  id: string;
+  title: string;
+  pageCount: number;
+  updatedAt: number;
+  sizeBytes: number;
+  isEncrypted: boolean;
+}
+
+export interface SavedDocumentRecord {
+  id: string;
+  title: string;
+  updatedAt: number;
+  sources: Array<{ info: SourceDocumentInfo; bytes: Uint8Array }>;
+  pages: PageModel[];
+  assets: Record<string, AssetEntry>;
 }
 
 export interface DocumentProject {
+  id: string;
   title: string;
   sources: SourceDocumentInfo[];
   pages: PageModel[];
   assets: Record<string, AssetEntry>;
+  skipPersist?: boolean;
 }
 
 export interface ExportOptions {
