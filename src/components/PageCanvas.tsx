@@ -19,7 +19,7 @@ import {
   rgbToHex,
   sampleBorderBackgroundColor,
 } from '../lib/layoutMath';
-import { renderSourcePageToCanvas } from '../lib/pdfEngine';
+import { renderSourcePageRegionToCanvas } from '../lib/pdfEngine';
 
 interface PageCanvasProps {
   page: PageModel;
@@ -71,6 +71,106 @@ const HANDLES: Array<{ dir: HandleDir; className: string }> = [
   { dir: 'w', className: 'top-1/2 -left-1.5 -translate-y-1/2 cursor-ew-resize' },
 ];
 
+interface TileSpec {
+  index: number;
+  y0Pt: number;
+  y1Pt: number;
+}
+
+interface RegisteredTile {
+  canvas: HTMLCanvasElement;
+  y0Pt: number;
+  y1Pt: number;
+  scale: number;
+}
+
+interface PdfTileProps {
+  sourceId: string;
+  sourcePageIndex: number;
+  widthPt: number;
+  tile: TileSpec;
+  zoom: number;
+  renderScale: number;
+  onRegister: (index: number, entry: RegisteredTile | null) => void;
+  onError: (msg: string | null) => void;
+  onBusy: (index: number, busy: boolean) => void;
+}
+
+const PdfTile: React.FC<PdfTileProps> = React.memo(
+  ({
+    sourceId,
+    sourcePageIndex,
+    widthPt,
+    tile,
+    zoom,
+    renderScale,
+    onRegister,
+    onError,
+    onBusy,
+  }) => {
+    const ref = useRef<HTMLCanvasElement | null>(null);
+
+    useEffect(() => {
+      let cancelled = false;
+      const canvas = ref.current;
+      if (!canvas) return;
+      onBusy(tile.index, true);
+      renderSourcePageRegionToCanvas(
+        sourceId,
+        sourcePageIndex,
+        canvas,
+        {
+          x: 0,
+          y: tile.y0Pt,
+          width: widthPt,
+          height: Math.max(1, tile.y1Pt - tile.y0Pt),
+        },
+        renderScale
+      )
+        .then((usedScale) => {
+          if (!cancelled) {
+            onRegister(tile.index, {
+              canvas,
+              y0Pt: tile.y0Pt,
+              y1Pt: tile.y1Pt,
+              scale: usedScale,
+            });
+            onError(null);
+          }
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) {
+            onError(err instanceof Error ? err.message : 'Không render được trang PDF.');
+          }
+        })
+        .finally(() => {
+          if (!cancelled) onBusy(tile.index, false);
+        });
+
+      return () => {
+        cancelled = true;
+      };
+    }, [sourceId, sourcePageIndex, widthPt, tile.index, tile.y0Pt, tile.y1Pt, renderScale, onRegister, onError, onBusy]);
+
+    useEffect(() => {
+      return () => {
+        onRegister(tile.index, null);
+      };
+    }, [tile.index, onRegister]);
+
+    return (
+      <canvas
+        ref={ref}
+        className="pointer-events-none absolute left-0 block w-full select-none"
+        style={{
+          top: tile.y0Pt * zoom,
+          height: (tile.y1Pt - tile.y0Pt) * zoom,
+        }}
+      />
+    );
+  }
+);
+
 export const PageCanvas: React.FC<PageCanvasProps> = ({
   page,
   assets,
@@ -94,54 +194,125 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   onPickColor,
   onUpdateLocks,
 }) => {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pageBoxRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const tileCanvasesRef = useRef<Map<number, RegisteredTile>>(new Map());
+  const busyTilesRef = useRef<Set<number>>(new Set());
   const [renderError, setRenderError] = useState<string | null>(null);
   const [rendering, setRendering] = useState(false);
   const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
   const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [hoverColor, setHoverColor] = useState<string | null>(null);
+  const [visibleRangePt, setVisibleRangePt] = useState<{ top: number; bottom: number }>({
+    top: 0,
+    bottom: Math.min(page.heightPt, 1800),
+  });
   const latestBlocksRef = useRef<Block[]>(page.blocks);
   latestBlocksRef.current = page.blocks;
 
-  const actualScaleRef = useRef<number>(1);
+  // Full Retina DPR (up to 3x for iPhone screens) — each tile stays crisp without downscaling
   const renderScale = useMemo(() => {
-    const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
-    return Math.max(0.5, zoom * dpr);
+    const dpr = typeof window !== 'undefined' ? Math.min(3, window.devicePixelRatio || 1) : 1;
+    return Math.max(0.75, zoom * dpr);
   }, [zoom]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    setRendering(true);
-    setRenderError(null);
-    renderSourcePageToCanvas(page.sourceId, page.sourcePageIndex, canvas, renderScale)
-      .then((usedScale) => {
-        if (!cancelled) {
-          actualScaleRef.current = usedScale;
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setRenderError(err instanceof Error ? err.message : 'Không render được trang PDF.');
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setRendering(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [page.sourceId, page.sourcePageIndex, renderScale]);
-
-  useEffect(() => {
-    setEditingBlockId(null);
-  }, [page.id]);
 
   const widthPx = page.widthPt * zoom;
   const heightPx = page.heightPt * zoom;
+
+  // Split page into vertical strips (~750 CSS px each so 3x DPR stays <= 2250px < 2800px cap)
+  const tileHeightPt = useMemo(() => {
+    if (heightPx <= 1200) return page.heightPt;
+    return Math.max(180, Math.round(750 / Math.max(0.25, zoom)));
+  }, [heightPx, page.heightPt, zoom]);
+
+  const allTiles = useMemo<TileSpec[]>(() => {
+    const list: TileSpec[] = [];
+    let y = 0;
+    let idx = 0;
+    while (y < page.heightPt - 0.1) {
+      const y1 = Math.min(page.heightPt, y + tileHeightPt);
+      list.push({ index: idx, y0Pt: y, y1Pt: y1 });
+      y = y1;
+      idx += 1;
+    }
+    if (list.length === 0) {
+      list.push({ index: 0, y0Pt: 0, y1Pt: Math.max(1, page.heightPt) });
+    }
+    return list;
+  }, [page.heightPt, tileHeightPt]);
+
+  // Clear cached tiles when source page changes
+  useEffect(() => {
+    tileCanvasesRef.current.clear();
+    busyTilesRef.current.clear();
+    setRenderError(null);
+    setEditingBlockId(null);
+  }, [page.id, page.sourceId, page.sourcePageIndex]);
+
+  // Track visible vertical range inside scrollable parent container
+  useEffect(() => {
+    const el = pageBoxRef.current;
+    if (!el) return;
+    let scroller: HTMLElement | null = el.parentElement;
+    while (scroller && getComputedStyle(scroller).overflowY !== 'auto' && getComputedStyle(scroller).overflowY !== 'scroll') {
+      scroller = scroller.parentElement;
+    }
+
+    const updateRange = () => {
+      const boxRect = el.getBoundingClientRect();
+      const viewTop = scroller ? scroller.getBoundingClientRect().top : 0;
+      const viewBottom = scroller ? scroller.getBoundingClientRect().bottom : window.innerHeight;
+      const topPt = Math.max(0, (viewTop - boxRect.top) / zoom);
+      const bottomPt = Math.min(page.heightPt, Math.max(0, (viewBottom - boxRect.top) / zoom));
+      setVisibleRangePt((prev) => {
+        if (Math.abs(prev.top - topPt) < 40 && Math.abs(prev.bottom - bottomPt) < 40) return prev;
+        return { top: topPt, bottom: Math.max(topPt + 200, bottomPt) };
+      });
+    };
+
+    updateRange();
+    const target: HTMLElement | Window = scroller || window;
+    target.addEventListener('scroll', updateRange, { passive: true });
+    window.addEventListener('resize', updateRange, { passive: true });
+    const ro = new ResizeObserver(updateRange);
+    if (scroller) ro.observe(scroller);
+
+    return () => {
+      target.removeEventListener('scroll', updateRange);
+      window.removeEventListener('resize', updateRange);
+      ro.disconnect();
+    };
+  }, [page.id, page.heightPt, zoom]);
+
+  const mountedTiles = useMemo(() => {
+    if (allTiles.length <= 2) return allTiles;
+    const bufferPt = tileHeightPt;
+    const lo = Math.max(0, visibleRangePt.top - bufferPt);
+    const hi = Math.min(page.heightPt, visibleRangePt.bottom + bufferPt);
+    const visible = allTiles.filter((t) => t.y1Pt >= lo && t.y0Pt <= hi);
+    return visible.length > 0 ? visible : [allTiles[0]];
+  }, [allTiles, tileHeightPt, visibleRangePt, page.heightPt]);
+
+  const handleRegisterTile = useMemo(
+    () => (index: number, entry: RegisteredTile | null) => {
+      if (entry) {
+        tileCanvasesRef.current.set(index, entry);
+      } else {
+        tileCanvasesRef.current.delete(index);
+      }
+    },
+    []
+  );
+
+  const handleTileBusy = useMemo(
+    () => (index: number, busy: boolean) => {
+      if (busy) busyTilesRef.current.add(index);
+      else busyTilesRef.current.delete(index);
+      setRendering(busyTilesRef.current.size > 0);
+    },
+    []
+  );
 
   const clientToPt = (clientX: number, clientY: number) => {
     const el = overlayRef.current;
@@ -153,14 +324,22 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     };
   };
 
+  const findTileForY = (ptY: number): RegisteredTile | null => {
+    for (const entry of tileCanvasesRef.current.values()) {
+      if (ptY >= entry.y0Pt && ptY <= entry.y1Pt) return entry;
+    }
+    const first = tileCanvasesRef.current.values().next();
+    return first.done ? null : first.value;
+  };
+
   const sampleCanvasPixelAtPt = (ptX: number, ptY: number): string => {
-    const canvas = canvasRef.current;
-    if (!canvas) return '#ffffff';
-    const ctx = canvas.getContext('2d');
+    const tile = findTileForY(ptY);
+    if (!tile) return '#ffffff';
+    const ctx = tile.canvas.getContext('2d');
     if (!ctx) return '#ffffff';
-    const sc = actualScaleRef.current || renderScale;
-    const cx = Math.max(0, Math.min(canvas.width - 1, Math.round(ptX * sc)));
-    const cy = Math.max(0, Math.min(canvas.height - 1, Math.round(ptY * sc)));
+    const sc = tile.scale || renderScale;
+    const cx = Math.max(0, Math.min(tile.canvas.width - 1, Math.round(ptX * sc)));
+    const cy = Math.max(0, Math.min(tile.canvas.height - 1, Math.round((ptY - tile.y0Pt) * sc)));
     try {
       const p = ctx.getImageData(cx, cy, 1, 1).data;
       return rgbToHex(p[0], p[1], p[2]);
@@ -170,21 +349,21 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   };
 
   const sampleBgForRectPt = (r: Rect): string => {
-    const canvas = canvasRef.current;
-    if (!canvas) return '#ffffff';
-    const ctx = canvas.getContext('2d');
+    const tile = findTileForY(r.y + r.height / 2);
+    if (!tile) return '#ffffff';
+    const ctx = tile.canvas.getContext('2d');
     if (!ctx) return '#ffffff';
-    const sc = actualScaleRef.current || renderScale;
+    const sc = tile.scale || renderScale;
     return sampleBorderBackgroundColor(
       ctx,
       {
         x: r.x * sc,
-        y: r.y * sc,
+        y: (r.y - tile.y0Pt) * sc,
         width: r.width * sc,
         height: r.height * sc,
       },
-      canvas.width,
-      canvas.height
+      tile.canvas.width,
+      tile.canvas.height
     );
   };
 
@@ -573,6 +752,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   return (
     <div className="relative flex min-h-full items-start justify-center p-3 sm:p-8">
       <div
+        ref={pageBoxRef}
         className="relative bg-white shadow-[0_1px_3px_rgba(15,23,42,0.12),0_12px_32px_rgba(15,23,42,0.08)]"
         style={{
           width: widthPx,
@@ -580,15 +760,24 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           transform: page.addedRotation ? `rotate(${page.addedRotation}deg)` : undefined,
         }}
       >
-        <canvas
-          ref={canvasRef}
-          style={{ width: widthPx, height: heightPx }}
-          className="block select-none"
-        />
+        {mountedTiles.map((tile) => (
+          <PdfTile
+            key={`${page.sourceId}_${page.sourcePageIndex}_${tile.index}_${allTiles.length}`}
+            sourceId={page.sourceId}
+            sourcePageIndex={page.sourcePageIndex}
+            widthPt={page.widthPt}
+            tile={tile}
+            zoom={zoom}
+            renderScale={renderScale}
+            onRegister={handleRegisterTile}
+            onError={setRenderError}
+            onBusy={handleTileBusy}
+          />
+        ))}
 
         {rendering && (
-          <div className="pointer-events-none absolute right-2 top-2 rounded bg-white/90 px-2 py-0.5 text-[11px] text-slate-500">
-            Đang vẽ trang…
+          <div className="pointer-events-none sticky top-2 z-50 float-right mr-2 rounded bg-white/90 px-2 py-0.5 text-[11px] text-slate-500 shadow-xs">
+            Đang vẽ nét cao…
           </div>
         )}
 

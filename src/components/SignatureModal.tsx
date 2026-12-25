@@ -144,9 +144,9 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-      <div className="w-full max-w-lg rounded-lg border border-slate-200 bg-white shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-3 sm:p-4">
+      <div className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-3.5">
           <h3 className="text-sm font-semibold text-slate-900">Chữ ký & con dấu offline</h3>
           <button
             type="button"
@@ -158,31 +158,32 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
           </button>
         </div>
 
-        <div className="px-5 pt-3">
+        <div className="shrink-0 px-4 sm:px-5 pt-3">
           <div className="grid grid-cols-3 gap-1 rounded-md bg-slate-100 p-1">
             {(
               [
-                { id: 'draw', label: 'Vẽ tay', icon: PenTool },
-                { id: 'upload', label: 'Tải ảnh (khử nền)', icon: Upload },
-                { id: 'saved', label: `Đã lưu (${saved.length})`, icon: Eraser },
+                { id: 'draw', label: 'Vẽ tay', short: 'Vẽ tay', icon: PenTool },
+                { id: 'upload', label: 'Tải ảnh (khử nền)', short: 'Tải ảnh', icon: Upload },
+                { id: 'saved', label: `Đã lưu (${saved.length})`, short: `Đã lưu (${saved.length})`, icon: Eraser },
               ] as const
             ).map((t) => (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`flex items-center justify-center gap-1.5 rounded px-2 py-1.5 text-xs font-medium cursor-pointer ${
+                className={`flex items-center justify-center gap-1 sm:gap-1.5 rounded px-1.5 sm:px-2 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
                   tab === t.id ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <t.icon className="h-3.5 w-3.5" />
-                <span>{t.label}</span>
+                <t.icon className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">{t.label}</span>
+                <span className="sm:hidden">{t.short}</span>
               </button>
             ))}
           </div>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="thin-scroll flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
           {tab === 'draw' && (
             <>
               <div className="flex items-center justify-between">

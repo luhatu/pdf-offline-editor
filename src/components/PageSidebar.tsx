@@ -40,7 +40,7 @@ export const PageSidebar: React.FC<PageSidebarProps> = ({
   const [overIdx, setOverIdx] = useState<number | null>(null);
 
   return (
-    <aside className="flex h-full w-[224px] shrink-0 flex-col border-r border-slate-200 bg-white">
+    <aside className="flex h-full w-[224px] max-w-[85vw] shrink-0 flex-col border-r border-slate-200 bg-white">
       <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2.5">
         <span className="text-xs font-semibold text-slate-800">
           Trang <span className="font-mono font-normal text-slate-500 tabular-nums">({pages.length})</span>

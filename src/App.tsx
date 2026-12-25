@@ -779,7 +779,7 @@ export default function App() {
 
   return (
     <div
-      className="flex h-screen w-screen flex-col overflow-hidden bg-[#eef0f3] text-slate-900"
+      className="flex h-[100dvh] w-full max-w-full flex-col overflow-hidden bg-[#eef0f3] text-slate-900"
       onDragOver={(e) => {
         e.preventDefault();
         setIsDraggingFile(true);
@@ -811,9 +811,9 @@ export default function App() {
       />
 
       {/* Top Navigation & Tool Header */}
-      <header className="flex h-13 shrink-0 items-center justify-between gap-4 border-b border-slate-200 bg-white px-4">
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="flex items-center gap-2 text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+      <header className="flex h-13 shrink-0 items-center justify-between gap-2 sm:gap-4 border-b border-slate-200 bg-white px-2.5 sm:px-4 min-w-0 overflow-hidden">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          <span className="flex items-center gap-1.5 sm:gap-2 text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
             <img
               src="./icon.svg"
               alt="PDF Khối"
@@ -824,22 +824,23 @@ export default function App() {
           </span>
           {project && (
             <>
-              <span className="text-slate-300" aria-hidden="true">/</span>
-              <span className="max-w-[200px] truncate text-xs text-slate-600" title={project.title}>
+              <span className="hidden sm:inline text-slate-300" aria-hidden="true">/</span>
+              <span className="hidden sm:inline max-w-[200px] truncate text-xs text-slate-600" title={project.title}>
                 {project.title}
               </span>
             </>
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => openFileRef.current?.click()}
-            className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center gap-1 sm:gap-1.5 rounded-md border border-slate-200 bg-white px-2 sm:px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <FolderOpen className="h-3.5 w-3.5" />
-            <span>Mở PDF</span>
+            <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden sm:inline">Mở PDF</span>
+            <span className="sm:hidden">Mở</span>
           </button>
 
           {project && (
@@ -856,10 +857,11 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowExportModal(true)}
-                className="flex items-center gap-1.5 rounded-md bg-blue-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0 cursor-pointer"
+                className="flex items-center gap-1 sm:gap-1.5 rounded-md bg-blue-700 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Download className="h-3.5 w-3.5" />
-                <span>Xuất PDF</span>
+                <Download className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Xuất PDF</span>
+                <span className="sm:hidden">Xuất</span>
               </button>
             </>
           )}
@@ -870,7 +872,7 @@ export default function App() {
 
       {/* Secondary editor toolbar when a PDF is loaded */}
       {project && activePage && (
-        <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-2.5 overflow-x-auto">
+        <div className="no-scrollbar flex h-11 w-full max-w-full shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-2.5 overflow-x-auto">
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
@@ -1035,8 +1037,8 @@ export default function App() {
 
       {/* Main Content Area */}
       {!project ? (
-        <main className="flex flex-1 items-center justify-center p-6">
-          <div className="w-full max-w-2xl rounded-lg border border-slate-200 bg-white p-10 text-center">
+        <main className="thin-scroll flex flex-1 min-h-0 overflow-y-auto items-start sm:items-center justify-center p-4 sm:p-6">
+          <div className="my-auto w-full max-w-2xl rounded-lg border border-slate-200 bg-white p-6 sm:p-10 text-center">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-lg bg-slate-900 text-white">
               <FileText className="h-6 w-6" />
             </div>

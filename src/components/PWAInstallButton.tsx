@@ -13,11 +13,12 @@ export const PWAInstallButton: React.FC = () => {
       <button
         type="button"
         onClick={install}
-        className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+        className="flex items-center gap-1 sm:gap-1.5 rounded-md border border-slate-200 bg-white px-2 sm:px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
         title="Cài đặt ứng dụng để dùng offline như app riêng"
       >
-        <Download className="h-3.5 w-3.5" />
-        <span>Cài app offline</span>
+        <Download className="h-3.5 w-3.5 shrink-0" />
+        <span className="hidden sm:inline">Cài app offline</span>
+        <span className="sm:hidden">Cài app</span>
       </button>
     );
   }
@@ -28,10 +29,11 @@ export const PWAInstallButton: React.FC = () => {
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+          className="flex items-center gap-1 sm:gap-1.5 rounded-md border border-slate-200 bg-white px-2 sm:px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
         >
-          <Download className="h-3.5 w-3.5" />
-          <span>Cài trên iOS</span>
+          <Download className="h-3.5 w-3.5 shrink-0" />
+          <span className="hidden sm:inline">Cài trên iOS</span>
+          <span className="sm:hidden">Cài iOS</span>
         </button>
 
         {showIOSGuide && (

@@ -292,6 +292,83 @@ export async function renderSourcePageToCanvas(
   }
 }
 
+export async function renderSourcePageRegionToCanvas(
+  sourceId: string,
+  pageIndex: number,
+  canvas: HTMLCanvasElement,
+  regionPt: Rect,
+  scale: number
+): Promise<number> {
+  const bytes = getSourceBytes(sourceId);
+  if (!bytes) throw new Error('Không tìm thấy dữ liệu PDF gốc.');
+
+  const mupdf = await getMuPDF();
+  const doc = mupdf.Document.openDocument(bytes, 'application/pdf');
+  try {
+    const page = doc.loadPage(pageIndex);
+    try {
+      const bounds = page.getBounds();
+      const maxTileDim = 2800;
+      let safeScale = Math.max(0.5, scale);
+      if (regionPt.width * safeScale > maxTileDim) {
+        safeScale = maxTileDim / regionPt.width;
+      }
+      if (regionPt.height * safeScale > maxTileDim) {
+        safeScale = maxTileDim / regionPt.height;
+      }
+
+      const x0 = Math.floor((bounds[0] + regionPt.x) * safeScale);
+      const y0 = Math.floor((bounds[1] + regionPt.y) * safeScale);
+      const x1 = Math.max(x0 + 1, Math.ceil((bounds[0] + regionPt.x + regionPt.width) * safeScale));
+      const y1 = Math.max(y0 + 1, Math.ceil((bounds[1] + regionPt.y + regionPt.height) * safeScale));
+
+      const pix = new mupdf.Pixmap(mupdf.ColorSpace.DeviceRGB, [x0, y0, x1, y1], false);
+      try {
+        pix.clear(255);
+        const dev = new mupdf.DrawDevice(mupdf.Matrix.scale(safeScale, safeScale), pix);
+        try {
+          page.run(dev, mupdf.Matrix.identity);
+        } finally {
+          dev.close();
+          dev.destroy();
+        }
+        const w = pix.getWidth();
+        const h = pix.getHeight();
+        const n = pix.getNumberOfComponents();
+        const stride = pix.getStride();
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        const pixels = pix.getPixels();
+        const ctx = canvas.getContext('2d')!;
+        const imgData = ctx.createImageData(w, h);
+        const dst = imgData.data;
+        for (let y = 0; y < h; y++) {
+          const rowStart = y * stride;
+          const dstRow = y * w * 4;
+          for (let x = 0; x < w; x++) {
+            const s = rowStart + x * n;
+            const d = dstRow + x * 4;
+            dst[d] = pixels[s];
+            dst[d + 1] = n > 1 ? pixels[s + 1] : pixels[s];
+            dst[d + 2] = n > 2 ? pixels[s + 2] : pixels[s];
+            dst[d + 3] = 255;
+          }
+        }
+        ctx.putImageData(imgData, 0, 0);
+        return safeScale;
+      } finally {
+        pix.destroy();
+      }
+    } finally {
+      page.destroy();
+    }
+  } finally {
+    doc.destroy();
+  }
+}
+
 export async function cutPatchFromPage(
   sourceId: string,
   pageIndex: number,
@@ -307,17 +384,37 @@ export async function cutPatchFromPage(
     const page = doc.loadPage(pageIndex);
     try {
       const bounds = page.getBounds();
-      const widthPt = Math.max(10, bounds[2] - bounds[0]);
-      const heightPt = Math.max(10, bounds[3] - bounds[1]);
-      const safeDpi = computeSafeRenderScale(widthPt, heightPt, dpiScale);
+      const padPt = 4;
+      const maxDim = 2400;
+      let safeDpi = Math.max(1, dpiScale);
+      if ((rectPt.width + padPt * 2) * safeDpi > maxDim) {
+        safeDpi = maxDim / (rectPt.width + padPt * 2);
+      }
+      if ((rectPt.height + padPt * 2) * safeDpi > maxDim) {
+        safeDpi = maxDim / (rectPt.height + padPt * 2);
+      }
 
-      const pix = page.toPixmap(
-        mupdf.Matrix.scale(safeDpi, safeDpi),
-        mupdf.ColorSpace.DeviceRGB,
-        false,
-        true
+      const x0 = Math.floor((bounds[0] + Math.max(0, rectPt.x - padPt)) * safeDpi);
+      const y0 = Math.floor((bounds[1] + Math.max(0, rectPt.y - padPt)) * safeDpi);
+      const x1 = Math.max(
+        x0 + 4,
+        Math.ceil((bounds[0] + Math.min(bounds[2] - bounds[0], rectPt.x + rectPt.width + padPt)) * safeDpi)
       );
+      const y1 = Math.max(
+        y0 + 4,
+        Math.ceil((bounds[1] + Math.min(bounds[3] - bounds[1], rectPt.y + rectPt.height + padPt)) * safeDpi)
+      );
+
+      const pix = new mupdf.Pixmap(mupdf.ColorSpace.DeviceRGB, [x0, y0, x1, y1], false);
       try {
+        pix.clear(255);
+        const dev = new mupdf.DrawDevice(mupdf.Matrix.scale(safeDpi, safeDpi), pix);
+        try {
+          page.run(dev, mupdf.Matrix.identity);
+        } finally {
+          dev.close();
+          dev.destroy();
+        }
         const fullW = pix.getWidth();
         const fullH = pix.getHeight();
         const n = pix.getNumberOfComponents();
@@ -344,8 +441,8 @@ export async function cutPatchFromPage(
         }
         fCtx.putImageData(imgData, 0, 0);
 
-        const rx = Math.max(0, Math.floor(rectPt.x * safeDpi));
-        const ry = Math.max(0, Math.floor(rectPt.y * safeDpi));
+        const rx = Math.max(0, Math.round((bounds[0] + rectPt.x) * safeDpi - x0));
+        const ry = Math.max(0, Math.round((bounds[1] + rectPt.y) * safeDpi - y0));
         const rw = Math.max(4, Math.min(fullW - rx, Math.ceil(rectPt.width * safeDpi)));
         const rh = Math.max(4, Math.min(fullH - ry, Math.ceil(rectPt.height * safeDpi)));
 
@@ -463,7 +560,7 @@ export async function openPdfFile(
           baseRotation = 0;
         }
 
-        // Quick classification + initial block extraction
+        // Smart block extraction: flatten all lines & merge consecutive same-format lines into unified paragraph blocks
         const stext = page.toStructuredText('preserve-whitespace');
         let charCount = 0;
         let hasLargeImage = false;
@@ -471,7 +568,20 @@ export async function openPdfFile(
         try {
           const parsed = JSON.parse(stext.asJSON()) as { blocks?: RawStextBlock[] };
           const rawBlocks = parsed.blocks ?? [];
-          let z = 1;
+
+          interface FlatLine {
+            text: string;
+            rect: Rect;
+            fontName?: string;
+            family: FontFamilyId;
+            fontSize: number;
+            bold: boolean;
+            italic: boolean;
+            color: string;
+            warning?: string;
+          }
+
+          const allLines: FlatLine[] = [];
           for (const rb of rawBlocks) {
             const rect = normalizeMuBbox(rb.bbox);
             if (!rect) continue;
@@ -481,86 +591,286 @@ export async function openPdfFile(
               continue;
             }
             if (rb.type === 'text' && rb.lines && rb.lines.length > 0) {
-              const extractedLines = rb.lines
-                .map((ln) => ({
-                  raw: ln,
-                  rect: normalizeMuBbox(ln.bbox) ?? rect,
-                  ...lineTextFromRaw(ln),
-                }))
-                .filter((l) => l.text.trim().length > 0);
+              for (const ln of rb.lines) {
+                const lnRect = normalizeMuBbox(ln.bbox) ?? rect;
+                const info = lineTextFromRaw(ln);
+                const cleanText = info.text.trimEnd();
+                if (!cleanText.trim()) continue;
+                const mapped = mapPdfFontToFamily(info.fontName);
+                const approxFontSize =
+                  info.fontSize && info.fontSize > 2
+                    ? Math.round(info.fontSize * 2) / 2
+                    : Math.max(6, Math.min(72, Math.round(lnRect.height * 0.8 * 2) / 2));
 
-              if (extractedLines.length === 0) continue;
-
-              const joinedText = extractedLines.map((l) => l.text.trimEnd()).join('\n').trim();
-              if (!joinedText) continue;
-              charCount += joinedText.replace(/\s+/g, '').length;
-
-              const first = extractedLines[0];
-              const mapped = mapPdfFontToFamily(first.fontName);
-              const approxFontSize =
-                first.fontSize && first.fontSize > 2
-                  ? Math.round(first.fontSize * 2) / 2
-                  : Math.max(6, Math.min(72, Math.round(first.rect.height * 0.8 * 2) / 2));
-
-              // Pad rect slightly so editing box comfortably encloses descenders/accents
-              const padRect: Rect = {
-                x: Math.max(0, rect.x),
-                y: Math.max(0, rect.y),
-                width: Math.min(widthPt - rect.x, rect.width + 2),
-                height: Math.min(heightPt - rect.y, rect.height + 2),
-              };
-
-              blocks.push({
-                id: makeId('blk'),
-                type: 'text',
-                origin: 'extracted',
-                rect: padRect,
-                originalRect: { ...padRect },
-                zIndex: z++,
-                locked: false,
-                hidden: false,
-                needsRedaction: false,
-                modified: false,
-                text: joinedText,
-                originalText: joinedText,
-                originalFontName: first.fontName,
-                fontWarning: mapped.warning,
-                fontFamily: mapped.family,
-                fontSize: approxFontSize,
-                bold: mapped.bold || first.isBold,
-                italic: mapped.italic || first.isItalic,
-                textColor: first.color,
-                textAlign: 'left',
-                lineHeight: 1.25,
-                backgroundMode: 'auto',
-                backgroundColor: '#ffffff',
-                overflowPolicy: 'shrink',
-                linesMeta: extractedLines.map((l) => ({
-                  text: l.text.trimEnd(),
-                  rect: l.rect,
-                  fontSize: l.fontSize ?? approxFontSize,
-                })),
-              });
+                allLines.push({
+                  text: cleanText,
+                  rect: lnRect,
+                  fontName: info.fontName,
+                  family: mapped.family,
+                  fontSize: approxFontSize,
+                  bold: mapped.bold || info.isBold,
+                  italic: mapped.italic || info.isItalic,
+                  color: info.color,
+                  warning: mapped.warning,
+                });
+              }
             }
+          }
+
+          // Sort reading order: top-to-bottom, then left-to-right
+          allLines.sort((a, b) => {
+            if (Math.abs(a.rect.y - b.rect.y) > 3) return a.rect.y - b.rect.y;
+            return a.rect.x - b.rect.x;
+          });
+
+          const colorDistance = (c1: string, c2: string): number => {
+            const [r1, g1, b1] = hexToRgbNorm(c1);
+            const [r2, g2, b2] = hexToRgbNorm(c2);
+            return Math.max(
+              Math.abs(r1 - r2) * 255,
+              Math.abs(g1 - g2) * 255,
+              Math.abs(b1 - b2) * 255
+            );
+          };
+
+          const groups: FlatLine[][] = [];
+          const hasInterveningLine = (
+            a: FlatLine,
+            b: FlatLine,
+            gx0: number,
+            gx1: number
+          ): boolean => {
+            const topY = a.rect.y + a.rect.height * 0.5;
+            const botY = b.rect.y + b.rect.height * 0.5;
+            if (botY <= topY + 1) return false;
+            const minX = Math.min(gx0, b.rect.x);
+            const maxX = Math.max(gx1, b.rect.x + b.rect.width);
+            for (const other of allLines) {
+              if (other === a || other === b) continue;
+              const oMidY = other.rect.y + other.rect.height * 0.5;
+              if (oMidY <= topY + 1 || oMidY >= botY - 1) continue;
+              const oX0 = other.rect.x;
+              const oX1 = other.rect.x + other.rect.width;
+              const hOverlap = Math.min(maxX, oX1) - Math.max(minX, oX0);
+              if (hOverlap <= 2) continue;
+              const sameStyle =
+                other.family === a.family &&
+                other.bold === a.bold &&
+                other.italic === a.italic &&
+                Math.abs(other.fontSize - a.fontSize) <= 1.2 &&
+                colorDistance(other.color, a.color) <= 32;
+              if (!sameStyle) return true;
+            }
+            return false;
+          };
+
+          for (const line of allLines) {
+            let bestGroup: FlatLine[] | null = null;
+            let bestScore = Infinity;
+
+            for (const grp of groups) {
+              const last = grp[grp.length - 1];
+              // Must share exact same format / font style
+              if (last.family !== line.family) continue;
+              if (last.bold !== line.bold || last.italic !== line.italic) continue;
+              if (Math.abs(last.fontSize - line.fontSize) > 1.2) continue;
+              if (colorDistance(last.color, line.color) > 32) continue;
+
+              // Check group horizontal bounding box
+              let gx0 = Infinity;
+              let gx1 = -Infinity;
+              for (const g of grp) {
+                gx0 = Math.min(gx0, g.rect.x);
+                gx1 = Math.max(gx1, g.rect.x + g.rect.width);
+              }
+              const gCenter = (gx0 + gx1) / 2;
+              const lCenter = line.rect.x + line.rect.width / 2;
+
+              // Avoid merging side-by-side table columns on the same baseline
+              const lastMidY = last.rect.y + last.rect.height / 2;
+              const lineMidY = line.rect.y + line.rect.height / 2;
+              const sameBaseline = Math.abs(lastMidY - lineMidY) < last.fontSize * 0.55;
+              if (sameBaseline) {
+                const horizGap = Math.max(
+                  line.rect.x - (last.rect.x + last.rect.width),
+                  last.rect.x - (line.rect.x + line.rect.width)
+                );
+                if (horizGap > last.fontSize * 2.5) continue;
+              }
+
+              // Vertical proximity check: consecutive lines or nearby paragraph lines
+              const vertGap = line.rect.y - (last.rect.y + last.rect.height);
+              const maxVertGap = Math.max(last.rect.height * 1.15, last.fontSize * 1.4, 14);
+              const minVertGap = -last.rect.height * 0.6;
+              if (!sameBaseline && (vertGap < minVertGap || vertGap > maxVertGap)) continue;
+
+              // Horizontal alignment check (keeps multi-column layouts strictly separated)
+              const leftAligned = Math.abs(line.rect.x - gx0) <= 24;
+              const rightAligned = Math.abs(line.rect.x + line.rect.width - gx1) <= 24;
+              const centerAligned = Math.abs(lCenter - gCenter) <= 18;
+              const overlap =
+                Math.min(gx1, line.rect.x + line.rect.width) - Math.max(gx0, line.rect.x);
+              const minW = Math.min(gx1 - gx0, line.rect.width);
+              const strongOverlap = minW > 0 && overlap / minW >= 0.45;
+
+              if (!leftAligned && !rightAligned && !centerAligned && !strongOverlap) continue;
+
+              // Never bridge across an intervening line with a different font/style
+              if (!sameBaseline && hasInterveningLine(last, line, gx0, gx1)) continue;
+
+              const score = Math.max(0, vertGap) + Math.abs(line.rect.x - gx0) * 0.2;
+              if (score < bestScore) {
+                bestScore = score;
+                bestGroup = grp;
+              }
+            }
+
+            if (bestGroup) {
+              bestGroup.push(line);
+            } else {
+              groups.push([line]);
+            }
+          }
+
+          let z = 1;
+          for (const grp of groups) {
+            // Re-sort inside group and join lines that share same baseline with space
+            grp.sort((a, b) => {
+              if (Math.abs(a.rect.y - b.rect.y) > Math.max(2, a.fontSize * 0.4)) {
+                return a.rect.y - b.rect.y;
+              }
+              return a.rect.x - b.rect.x;
+            });
+
+            const rows: FlatLine[][] = [];
+            for (const ln of grp) {
+              const prevRow = rows[rows.length - 1];
+              if (
+                prevRow &&
+                Math.abs(prevRow[0].rect.y + prevRow[0].rect.height / 2 - (ln.rect.y + ln.rect.height / 2)) <
+                  prevRow[0].fontSize * 0.55
+              ) {
+                prevRow.push(ln);
+              } else {
+                rows.push([ln]);
+              }
+            }
+
+            const joinedText = rows
+              .map((row) => row.map((r) => r.text.trim()).join(' '))
+              .join('\n')
+              .trim();
+            if (!joinedText) continue;
+            charCount += joinedText.replace(/\s+/g, '').length;
+
+            let x0 = Infinity;
+            let y0 = Infinity;
+            let x1 = -Infinity;
+            let y1 = -Infinity;
+            for (const ln of grp) {
+              x0 = Math.min(x0, ln.rect.x);
+              y0 = Math.min(y0, ln.rect.y);
+              x1 = Math.max(x1, ln.rect.x + ln.rect.width);
+              y1 = Math.max(y1, ln.rect.y + ln.rect.height);
+            }
+
+            const first = grp[0];
+            let measuredLineHeight = 1.25;
+            if (rows.length >= 2 && first.fontSize > 2) {
+              const deltas: number[] = [];
+              for (let rIdx = 1; rIdx < rows.length; rIdx++) {
+                const dy = rows[rIdx][0].rect.y - rows[rIdx - 1][0].rect.y;
+                if (dy > first.fontSize * 0.7 && dy < first.fontSize * 2.5) {
+                  deltas.push(dy);
+                }
+              }
+              if (deltas.length > 0) {
+                const avg = deltas.reduce((s, v) => s + v, 0) / deltas.length;
+                measuredLineHeight = Math.round(Math.max(1.05, Math.min(1.9, avg / first.fontSize)) * 100) / 100;
+              }
+            }
+
+            const padRect: Rect = {
+              x: Math.max(0, x0),
+              y: Math.max(0, y0),
+              width: Math.min(widthPt - Math.max(0, x0), Math.max(6, x1 - x0) + 2),
+              height: Math.min(heightPt - Math.max(0, y0), Math.max(6, y1 - y0) + 2),
+            };
+
+            blocks.push({
+              id: makeId('blk'),
+              type: 'text',
+              origin: 'extracted',
+              rect: padRect,
+              originalRect: { ...padRect },
+              zIndex: z++,
+              locked: false,
+              hidden: false,
+              needsRedaction: false,
+              modified: false,
+              text: joinedText,
+              originalText: joinedText,
+              originalFontName: first.fontName,
+              fontWarning: first.warning,
+              fontFamily: first.family,
+              fontSize: first.fontSize,
+              bold: first.bold,
+              italic: first.italic,
+              textColor: first.color,
+              textAlign: 'left',
+              lineHeight: measuredLineHeight,
+              backgroundMode: 'auto',
+              backgroundColor: '#ffffff',
+              overflowPolicy: 'shrink',
+              linesMeta: grp.map((l) => ({
+                text: l.text.trimEnd(),
+                rect: l.rect,
+                fontSize: l.fontSize,
+              })),
+            });
           }
         } finally {
           stext.destroy();
         }
 
-        // Render readable thumbnail (for ultra-tall continuous pages, scale by width so it never turns into a hairline strip)
+        // Render readable thumbnail (for ultra-tall continuous pages, crop top region at crisp width)
         let thumbnailUrl: string | undefined;
         try {
           const isVeryTall = heightPt / widthPt > 2.2;
-          const thumbScale = isVeryTall
-            ? Math.min(0.45, 220 / widthPt)
-            : Math.min(0.4, 220 / Math.max(widthPt, heightPt));
-          const safeThumbScale = computeSafeRenderScale(widthPt, heightPt, thumbScale);
-          const pix = page.toPixmap(
-            mupdf.Matrix.scale(safeThumbScale, safeThumbScale),
-            mupdf.ColorSpace.DeviceRGB,
-            false,
-            true
-          );
+          const thumbHeightPt = isVeryTall ? Math.min(heightPt, widthPt * 1.4) : heightPt;
+          const targetThumbW = 320;
+          const safeThumbScale = isVeryTall
+            ? Math.min(1.0, targetThumbW / widthPt)
+            : computeSafeRenderScale(
+                widthPt,
+                heightPt,
+                Math.min(0.6, targetThumbW / Math.max(widthPt, heightPt))
+              );
+
+          let pix: import('mupdf').Pixmap;
+          if (isVeryTall) {
+            const x0 = Math.floor(bounds[0] * safeThumbScale);
+            const y0 = Math.floor(bounds[1] * safeThumbScale);
+            const x1 = Math.max(x0 + 1, Math.ceil((bounds[0] + widthPt) * safeThumbScale));
+            const y1 = Math.max(y0 + 1, Math.ceil((bounds[1] + thumbHeightPt) * safeThumbScale));
+            pix = new mupdf.Pixmap(mupdf.ColorSpace.DeviceRGB, [x0, y0, x1, y1], false);
+            pix.clear(255);
+            const dev = new mupdf.DrawDevice(mupdf.Matrix.scale(safeThumbScale, safeThumbScale), pix);
+            try {
+              page.run(dev, mupdf.Matrix.identity);
+            } finally {
+              dev.close();
+              dev.destroy();
+            }
+          } else {
+            pix = page.toPixmap(
+              mupdf.Matrix.scale(safeThumbScale, safeThumbScale),
+              mupdf.ColorSpace.DeviceRGB,
+              false,
+              true
+            );
+          }
+
           try {
             const w = pix.getWidth();
             const h = pix.getHeight();
@@ -586,31 +896,24 @@ export async function openPdfFile(
             }
             ctx.putImageData(id, 0, 0);
 
-            // Fast auto-sample background color for every extracted block from thumbnail
+            // Fast auto-sample background color for extracted blocks inside the rendered area
             for (const blk of blocks) {
-              blk.backgroundColor = sampleBorderBackgroundColor(
-                ctx,
-                {
-                  x: blk.rect.x * safeThumbScale,
-                  y: blk.rect.y * safeThumbScale,
-                  width: blk.rect.width * safeThumbScale,
-                  height: blk.rect.height * safeThumbScale,
-                },
-                w,
-                h
-              );
+              if (blk.rect.y + blk.rect.height <= thumbHeightPt) {
+                blk.backgroundColor = sampleBorderBackgroundColor(
+                  ctx,
+                  {
+                    x: blk.rect.x * safeThumbScale,
+                    y: blk.rect.y * safeThumbScale,
+                    width: blk.rect.width * safeThumbScale,
+                    height: blk.rect.height * safeThumbScale,
+                  },
+                  w,
+                  h
+                );
+              }
             }
 
-            if (isVeryTall && h > Math.round(w * 1.4)) {
-              const cropH = Math.round(w * 1.35);
-              const cropCanvas = document.createElement('canvas');
-              cropCanvas.width = w;
-              cropCanvas.height = cropH;
-              cropCanvas.getContext('2d')!.drawImage(c, 0, 0, w, cropH, 0, 0, w, cropH);
-              thumbnailUrl = cropCanvas.toDataURL('image/jpeg', 0.78);
-            } else {
-              thumbnailUrl = c.toDataURL('image/jpeg', 0.78);
-            }
+            thumbnailUrl = c.toDataURL('image/jpeg', 0.85);
           } finally {
             pix.destroy();
           }

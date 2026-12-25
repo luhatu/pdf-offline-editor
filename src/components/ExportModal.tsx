@@ -55,8 +55,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose, onEx
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-      <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white shadow-xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-3 sm:p-4">
+      <div className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
           <h3 className="text-sm font-semibold text-slate-900">Xuất file PDF mới</h3>
           <button
@@ -69,7 +69,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({ project, onClose, onEx
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="thin-scroll flex-1 overflow-y-auto p-5 space-y-4">
           {(hasSigWarning || hasFormWarning) && (
             <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
