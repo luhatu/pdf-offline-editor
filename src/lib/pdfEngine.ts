@@ -1573,7 +1573,7 @@ export async function createSampleVietnamesePdf(): Promise<Uint8Array> {
     thickness: 0.75,
     color: rgb(0.8, 0.84, 0.88),
   });
-  p1.drawText('Chân trang cố định — Trang 1 / 2 — PDF Khối Offline', {
+  p1.drawText('Chân trang cố định — Trang 1 / 2 — PDF Offline Editor', {
     x: 48,
     y: 48,
     size: 9.5,
@@ -1611,7 +1611,7 @@ export async function createSampleVietnamesePdf(): Promise<Uint8Array> {
     thickness: 0.75,
     color: rgb(0.6, 0.65, 0.72),
   });
-  p2.drawText('Chân trang cố định — Trang 2 / 2 — PDF Khối Offline', {
+  p2.drawText('Chân trang cố định — Trang 2 / 2 — PDF Offline Editor', {
     x: 48,
     y: 48,
     size: 9.5,

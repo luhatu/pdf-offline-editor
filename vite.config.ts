@@ -22,8 +22,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: './',
-          name: 'PDF Khối — Trình sửa PDF Offline',
-          short_name: 'PDF Khối',
+          name: 'PDF Offline Editor',
+          short_name: 'PDF Offline',
           description:
             'Sửa PDF theo khối chạy offline trên trình duyệt với MuPDF.js, xóa cũ hoàn toàn, cắt dán ảnh và sắp xếp trang.',
           theme_color: '#0f172a',

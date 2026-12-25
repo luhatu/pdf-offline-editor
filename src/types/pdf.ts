@@ -27,6 +27,11 @@ export interface Rect {
   height: number;
 }
 
+export interface RegionSelection {
+  rect: Rect;
+  fillColor: string;
+}
+
 export interface TextLineMeta {
   text: string;
   rect: Rect;

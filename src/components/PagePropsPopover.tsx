@@ -215,8 +215,10 @@ export const PagePropsPopover: React.FC<PagePropsPopoverProps> = ({
             <div className="flex items-start gap-2 text-[11px] text-amber-900">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
               <p className="leading-relaxed">
-                Trang <strong>ảnh scan</strong>: dùng <strong>Cắt hình</strong> để dời vùng, hoặc{' '}
-                <strong>Xóa vùng</strong> + <strong>Thêm chữ</strong> để sửa đè.
+                Trang <strong>ảnh scan</strong>: ngay ở công cụ <strong>Chọn</strong>, kéo chuột
+                khoanh một vùng để chọn luôn — <strong>kéo để dời</strong>, nhấn{' '}
+                <strong>Delete để cắt</strong>, hoặc bấm <strong>Đè chữ</strong> để gõ lại trực
+                tiếp.
               </p>
             </div>
           </section>

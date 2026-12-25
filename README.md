@@ -1,4 +1,4 @@
-# PDF Khối — Trình sửa PDF Offline theo khối
+# PDF Offline Editor — Trình sửa PDF Offline theo khối
 
 Ứng dụng chỉnh sửa PDF chạy **100% trên trình duyệt** (offline-first, không tải tài liệu lên máy chủ), dùng **MuPDF.js (AGPL-3.0)** + **pdf-lib** + **@pdf-lib/fontkit**.
 

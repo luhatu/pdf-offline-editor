@@ -1,4 +1,4 @@
-name: Deploy PDF Khối to GitHub Pages
+name: Deploy PDF Offline Editor to GitHub Pages
 
 on:
   push:

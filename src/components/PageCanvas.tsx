@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Lock } from 'lucide-react';
+import { Copy, Lock, Scissors, Type, X } from 'lucide-react';
 import type {
   AssetEntry,
   Block,
   MoveMode,
   PageModel,
   Rect,
+  RegionSelection,
   SnapGuide,
   ToolId,
 } from '../types/pdf';
@@ -14,6 +15,7 @@ import {
   clampRect,
   computeSnapGuides,
   cssFontFamily,
+  makeId,
   measureTextBlockFit,
   rectsIntersect,
   rgbToHex,
@@ -44,6 +46,19 @@ interface PageCanvasProps {
   onPickColor: (hex: string) => void;
   onUpdateLocks: (headerY: number | null, footerY: number | null) => void;
   onEnsureImageAsset?: (blockId: string) => void;
+  regionSelection?: RegionSelection | null;
+  onChangeRegionSelection?: (region: RegionSelection | null) => void;
+  onCommitMoveRegion?: (
+    origRect: Rect,
+    finalRect: Rect,
+    previewAsset: AssetEntry,
+    holeColor: string
+  ) => void;
+  onCutRegion?: (region: RegionSelection) => void;
+  onCopyRegion?: (region: RegionSelection, previewAsset: AssetEntry) => void;
+  onReplaceRegionWithText?: (region: RegionSelection) => void;
+  autoEditBlockId?: string | null;
+  onClearAutoEdit?: () => void;
   isNearViewport?: boolean;
   isActivePage?: boolean;
   onActivatePage?: () => void;
@@ -52,7 +67,15 @@ interface PageCanvasProps {
 type HandleDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
 interface DragState {
-  kind: 'move' | 'resize' | 'marquee-select' | 'marquee-tool' | 'drag-header' | 'drag-footer';
+  kind:
+    | 'move'
+    | 'resize'
+    | 'marquee-select'
+    | 'marquee-tool'
+    | 'move-region'
+    | 'resize-region'
+    | 'drag-header'
+    | 'drag-footer';
   startClientX: number;
   startClientY: number;
   startPtX: number;
@@ -63,6 +86,9 @@ interface DragState {
   initialBlocks?: Block[];
   anchorId?: string;
   dragSelectionIds?: string[];
+  regionOrig?: RegionSelection;
+  regionPreview?: AssetEntry;
+  regionCurrentRect?: Rect;
 }
 
 const HANDLES: Array<{ dir: HandleDir; className: string }> = [
@@ -199,6 +225,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   onPickColor,
   onUpdateLocks,
   onEnsureImageAsset,
+  regionSelection = null,
+  onChangeRegionSelection,
+  onCommitMoveRegion,
+  onCutRegion,
+  onCopyRegion,
+  onReplaceRegionWithText,
+  autoEditBlockId = null,
+  onClearAutoEdit,
   isNearViewport = true,
   isActivePage = true,
   onActivatePage,
@@ -260,6 +294,16 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     setRenderError(null);
     setEditingBlockId(null);
   }, [page.id, page.sourceId, page.sourcePageIndex]);
+
+  // Auto-open inline Vietnamese text editor right after adding text or replacing a region
+  useEffect(() => {
+    if (!autoEditBlockId) return;
+    const exists = page.blocks.some((b) => b.id === autoEditBlockId && b.type === 'text' && !b.hidden);
+    if (exists) {
+      setEditingBlockId(autoEditBlockId);
+      onClearAutoEdit?.();
+    }
+  }, [autoEditBlockId, page.blocks, onClearAutoEdit]);
 
   // Track visible vertical range inside scrollable parent container
   useEffect(() => {
@@ -379,6 +423,58 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     );
   };
 
+  // Synchronous instant crop from mounted high-DPI tiles (zero-lag drag preview, upgraded to 3x DPR in background)
+  const capturePatchFromTiles = (rectPt: Rect): { asset: AssetEntry; holeColor: string } | null => {
+    const tiles = Array.from(tileCanvasesRef.current.values()).sort((a, b) => a.y0Pt - b.y0Pt);
+    if (tiles.length === 0) return null;
+    const refScale = Math.max(1, Math.min(3, tiles[0].scale || renderScale));
+    const maxPx = 1800;
+    const rawW = Math.max(4, Math.ceil(rectPt.width * refScale));
+    const rawH = Math.max(4, Math.ceil(rectPt.height * refScale));
+    const fit = Math.min(1, maxPx / Math.max(rawW, rawH));
+    const outW = Math.max(4, Math.round(rawW * fit));
+    const outH = Math.max(4, Math.round(rawH * fit));
+
+    const crop = document.createElement('canvas');
+    crop.width = outW;
+    crop.height = outH;
+    const cCtx = crop.getContext('2d');
+    if (!cCtx) return null;
+    cCtx.fillStyle = '#ffffff';
+    cCtx.fillRect(0, 0, outW, outH);
+
+    let drewAny = false;
+    for (const tile of tiles) {
+      const ovY0 = Math.max(rectPt.y, tile.y0Pt);
+      const ovY1 = Math.min(rectPt.y + rectPt.height, tile.y1Pt);
+      if (ovY1 <= ovY0) continue;
+      const sc = tile.scale || refScale;
+      const sx = Math.max(0, rectPt.x * sc);
+      const sy = Math.max(0, (ovY0 - tile.y0Pt) * sc);
+      const sw = Math.min(tile.canvas.width - sx, rectPt.width * sc);
+      const sh = Math.min(tile.canvas.height - sy, (ovY1 - ovY0) * sc);
+      if (sw <= 0 || sh <= 0) continue;
+      const dy = ((ovY0 - rectPt.y) / rectPt.height) * outH;
+      const dh = ((ovY1 - ovY0) / rectPt.height) * outH;
+      cCtx.drawImage(tile.canvas, sx, sy, sw, sh, 0, dy, outW, dh);
+      drewAny = true;
+    }
+    if (!drewAny) return null;
+
+    const holeColor = sampleBgForRectPt(rectPt);
+    return {
+      asset: {
+        id: makeId('patch_tmp'),
+        mimeType: 'image/png',
+        dataUrl: crop.toDataURL('image/png'),
+        width: outW,
+        height: outH,
+        name: 'Mảnh chọn từ trang',
+      },
+      holeColor,
+    };
+  };
+
   // Global pointer tracking for smooth drag / resize / marquee
   useEffect(() => {
     if (!dragState) return;
@@ -401,6 +497,67 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
       if (dragState.kind === 'marquee-select' || dragState.kind === 'marquee-tool') {
         setDragState((prev) => (prev ? { ...prev, currPtX: pt.x, currPtY: pt.y } : null));
+        return;
+      }
+
+      if (dragState.kind === 'move-region' && dragState.regionOrig) {
+        if (!hasMovedRef.current && Math.hypot(e.clientX - dragState.startClientX, e.clientY - dragState.startClientY) < 2) {
+          return;
+        }
+        hasMovedRef.current = true;
+        const orig = dragState.regionOrig.rect;
+        const rawRect: Rect = {
+          ...orig,
+          x: orig.x + dx,
+          y: orig.y + dy,
+        };
+        const { snappedRect, guides } = computeSnapGuides(
+          rawRect,
+          page.blocks.filter((b) => !b.hidden),
+          page.widthPt,
+          page.heightPt,
+          4
+        );
+        const clamped = clampRect(snappedRect, page.widthPt, page.heightPt);
+        setSnapGuides(guides);
+        setLiveBadge({
+          x: clamped.x * zoom,
+          y: Math.max(4, clamped.y * zoom - 24),
+          text: `${Math.round(clamped.x)}, ${Math.round(clamped.y)} pt`,
+        });
+        setDragState((prev) => (prev ? { ...prev, regionCurrentRect: clamped } : null));
+        return;
+      }
+
+      if (dragState.kind === 'resize-region' && dragState.regionOrig && dragState.handle) {
+        hasMovedRef.current = true;
+        let { x, y, width, height } = dragState.regionOrig.rect;
+        const h = dragState.handle;
+        if (h.includes('e')) width += dx;
+        if (h.includes('s')) height += dy;
+        if (h.includes('w')) {
+          x += dx;
+          width -= dx;
+        }
+        if (h.includes('n')) {
+          y += dy;
+          height -= dy;
+        }
+        if (width < 12) {
+          if (h.includes('w')) x -= 12 - width;
+          width = 12;
+        }
+        if (height < 10) {
+          if (h.includes('n')) y -= 10 - height;
+          height = 10;
+        }
+        const nextRect = clampRect({ x, y, width, height }, page.widthPt, page.heightPt);
+        setLiveBadge({
+          x: nextRect.x * zoom,
+          y: Math.max(4, nextRect.y * zoom - 24),
+          text: `${Math.round(nextRect.width)} × ${Math.round(nextRect.height)} pt`,
+        });
+        setDragState((prev) => (prev ? { ...prev, regionCurrentRect: nextRect } : null));
         return;
       }
 
@@ -456,7 +613,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         });
 
         let hitBarrier = false;
-        if (selectedBlockIds.length === 1 && moveMode !== 'only') {
+        if (selectedSet.size === 1 && moveMode !== 'only') {
           const movedAnchor = nextBlocks.find((b) => b.id === dragState.anchorId)!;
           const pushed = applyVerticalPush(
             nextBlocks,
@@ -595,19 +752,53 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
     const handleUp = () => {
       if (dragState.kind === 'marquee-select') {
-        const mr: Rect = {
-          x: Math.min(dragState.startPtX, dragState.currPtX),
-          y: Math.min(dragState.startPtY, dragState.currPtY),
-          width: Math.abs(dragState.currPtX - dragState.startPtX),
-          height: Math.abs(dragState.currPtY - dragState.startPtY),
-        };
+        const mr: Rect = clampRect(
+          {
+            x: Math.min(dragState.startPtX, dragState.currPtX),
+            y: Math.min(dragState.startPtY, dragState.currPtY),
+            width: Math.abs(dragState.currPtX - dragState.startPtX),
+            height: Math.abs(dragState.currPtY - dragState.startPtY),
+          },
+          page.widthPt,
+          page.heightPt
+        );
         if (mr.width > 4 || mr.height > 4) {
           const hitIds = page.blocks
             .filter((b) => !b.hidden && rectsIntersect(b.rect, mr, 0))
             .map((b) => b.id);
-          onSelectBlocks(hitIds);
+          if (hitIds.length > 0) {
+            onSelectBlocks(hitIds);
+            onChangeRegionSelection?.(null);
+          } else if (mr.width >= 8 && mr.height >= 8) {
+            // Paint/Preview-style: dragging an empty/scan/image area selects that region directly!
+            onSelectBlocks([]);
+            onChangeRegionSelection?.({
+              rect: mr,
+              fillColor: sampleBgForRectPt(mr),
+            });
+          } else {
+            onSelectBlocks([]);
+            onChangeRegionSelection?.(null);
+          }
         } else {
           onSelectBlocks([]);
+          onChangeRegionSelection?.(null);
+        }
+      } else if (dragState.kind === 'move-region' && dragState.regionOrig) {
+        if (hasMovedRef.current && dragState.regionCurrentRect && dragState.regionPreview) {
+          const orig = dragState.regionOrig;
+          const finalRect = dragState.regionCurrentRect;
+          if (Math.hypot(finalRect.x - orig.rect.x, finalRect.y - orig.rect.y) >= 2) {
+            onCommitMoveRegion?.(orig.rect, finalRect, dragState.regionPreview, orig.fillColor);
+          }
+        }
+      } else if (dragState.kind === 'resize-region' && dragState.regionOrig) {
+        if (hasMovedRef.current && dragState.regionCurrentRect) {
+          const nextR = dragState.regionCurrentRect;
+          onChangeRegionSelection?.({
+            rect: nextR,
+            fillColor: sampleBgForRectPt(nextR),
+          });
         }
       } else if (dragState.kind === 'marquee-tool') {
         const mr: Rect = clampRect(
@@ -621,7 +812,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           page.heightPt
         );
         if (activeTool === 'cut-image' && mr.width > 8 && mr.height > 8) {
-          onCutImagePatch(mr);
+          // Select region cleanly so user can drag to move, Delete to cut, Copy, or Type over
+          onSelectBlocks([]);
+          onChangeRegionSelection?.({
+            rect: mr,
+            fillColor: sampleBgForRectPt(mr),
+          });
+          onCutImagePatch({ x: -1, y: -1, width: 0, height: 0 });
         } else if (activeTool === 'redact-box' && mr.width > 6 && mr.height > 6) {
           onAddRedactionZone(mr, sampleBgForRectPt(mr));
         } else if (activeTool === 'rect-add' && mr.width > 6 && mr.height > 6) {
@@ -699,6 +896,10 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     }
 
     setEditingBlockId(null);
+    // Clicking empty space clears any previous region selection immediately
+    if (regionSelection) {
+      onChangeRegionSelection?.(null);
+    }
     // On touch devices, let dragging empty space scroll the PDF naturally instead of trapping marquee select
     if (e.pointerType === 'touch') {
       onSelectBlocks([]);
@@ -933,13 +1134,13 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
               );
             })}
 
-            {/* Explicit redaction zones (white fill normally, hatch on redaction preview) */}
+            {/* Explicit redaction zones (clean matched fill normally, hatch + delete chip on redaction preview) */}
             {page.redactions.map((rz) => (
               <div
                 key={rz.id}
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (activeTool === 'select') onToggleRedactionZone(rz.id);
+                  if (activeTool === 'select' && showRedactionPreview) onToggleRedactionZone(rz.id);
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault();
@@ -948,15 +1149,15 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
                 }}
                 title={
                   rz.enabled
-                    ? 'Vùng xóa sạch (nhấp để bật/tắt, chuột phải để bỏ vùng xóa)'
+                    ? 'Vùng đã cắt / xóa sạch (chuột phải để bỏ vùng xóa)'
                     : 'Vùng xóa đang tạm tắt'
                 }
                 className={`absolute ${
                   showRedactionPreview && rz.enabled
-                    ? 'redact-hatch'
+                    ? 'redact-hatch cursor-pointer'
                     : rz.enabled
-                    ? ''
-                    : 'border border-dashed border-slate-400 opacity-50'
+                    ? 'pointer-events-none'
+                    : 'border border-dashed border-slate-400 opacity-50 cursor-pointer'
                 }`}
                 style={{
                   left: rz.rect.x * zoom,
@@ -965,7 +1166,22 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
                   height: rz.rect.height * zoom,
                   backgroundColor: showRedactionPreview || !rz.enabled ? undefined : rz.fillColor,
                 }}
-              />
+              >
+                {showRedactionPreview && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteRedactionZone(rz.id);
+                    }}
+                    className="absolute -right-2 -top-2 flex h-4 w-4 items-center justify-center rounded-full bg-red-600 text-white shadow-sm hover:bg-red-700 cursor-pointer"
+                    title="Khôi phục vùng này (bỏ vùng xóa)"
+                    aria-label="Khôi phục vùng xóa"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </div>
             ))}
 
             {/* Blocks */}
@@ -1074,6 +1290,11 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
                     <textarea
                       autoFocus
                       value={blk.text ?? ''}
+                      onFocus={(e) => {
+                        if (blk.text === 'Nhập nội dung mới') {
+                          e.currentTarget.select();
+                        }
+                      }}
                       onChange={(e) => handleTextChange(blk, e.target.value)}
                       onBlur={() => {
                         setEditingBlockId(null);
@@ -1223,17 +1444,166 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
               )
             )}
 
+            {/* Active interactive region selection (drag-select on scan/image area -> move / Delete to cut / Copy / Type over) */}
+            {regionSelection && (() => {
+              const isMovingRegion = dragState?.kind === 'move-region' && dragState.regionCurrentRect && dragState.regionPreview;
+              const isResizingRegion = dragState?.kind === 'resize-region' && dragState.regionCurrentRect;
+              const activeRect = isResizingRegion
+                ? dragState.regionCurrentRect!
+                : isMovingRegion
+                ? dragState.regionCurrentRect!
+                : regionSelection.rect;
+              const rx = activeRect.x * zoom;
+              const ry = activeRect.y * zoom;
+              const rw = activeRect.width * zoom;
+              const rh = activeRect.height * zoom;
+              const barTop = ry >= 44 ? ry - 38 : ry + rh + 8;
+              const barLeft = Math.max(4, Math.min(widthPx - 236, rx));
+
+              return (
+                <>
+                  {/* Background hole shown instantly while lifting & moving the selected region */}
+                  {isMovingRegion && (
+                    <div
+                      className="pointer-events-none absolute z-30"
+                      style={{
+                        left: regionSelection.rect.x * zoom,
+                        top: regionSelection.rect.y * zoom,
+                        width: regionSelection.rect.width * zoom,
+                        height: regionSelection.rect.height * zoom,
+                        backgroundColor: regionSelection.fillColor,
+                      }}
+                    />
+                  )}
+
+                  <div
+                    onPointerDown={(e) => {
+                      if (e.button !== 0 || showOriginalOnly) return;
+                      e.stopPropagation();
+                      e.preventDefault();
+                      const captured = capturePatchFromTiles(regionSelection.rect);
+                      if (!captured) return;
+                      const pt = clientToPt(e.clientX, e.clientY);
+                      hasMovedRef.current = false;
+                      setDragState({
+                        kind: 'move-region',
+                        startClientX: e.clientX,
+                        startClientY: e.clientY,
+                        startPtX: pt.x,
+                        startPtY: pt.y,
+                        currPtX: pt.x,
+                        currPtY: pt.y,
+                        regionOrig: regionSelection,
+                        regionPreview: captured.asset,
+                        regionCurrentRect: regionSelection.rect,
+                      });
+                    }}
+                    className="absolute z-40 cursor-move border-2 border-dashed border-blue-600 bg-blue-500/8 touch-none"
+                    style={{ left: rx, top: ry, width: rw, height: rh }}
+                    title="Kéo để dời vùng này · Nhấn Delete để cắt"
+                  >
+                    {isMovingRegion && dragState.regionPreview && (
+                      <img
+                        src={dragState.regionPreview.dataUrl}
+                        alt=""
+                        draggable={false}
+                        className="pointer-events-none h-full w-full object-fill opacity-95 shadow-lg"
+                      />
+                    )}
+
+                    {/* Resize handles for adjusting selection boundary before moving/cutting */}
+                    {!isMovingRegion &&
+                      HANDLES.map((hd) => (
+                        <div
+                          key={`rg_${hd.dir}`}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            const pt = clientToPt(e.clientX, e.clientY);
+                            hasMovedRef.current = false;
+                            setDragState({
+                              kind: 'resize-region',
+                              startClientX: e.clientX,
+                              startClientY: e.clientY,
+                              startPtX: pt.x,
+                              startPtY: pt.y,
+                              currPtX: pt.x,
+                              currPtY: pt.y,
+                              handle: hd.dir,
+                              regionOrig: regionSelection,
+                              regionCurrentRect: regionSelection.rect,
+                            });
+                          }}
+                          className={`absolute z-50 flex h-2.5 w-2.5 items-center justify-center rounded-[2px] border-[1.5px] border-blue-700 bg-white shadow-xs touch-none before:absolute before:-inset-2.5 before:content-[''] ${hd.className}`}
+                          title="Kéo để chỉnh lại khung chọn"
+                        />
+                      ))}
+                  </div>
+
+                  {/* Compact contextual action bar */}
+                  {!isMovingRegion && !isResizingRegion && (
+                    <div
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute z-50 flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white/95 p-1 shadow-[0_6px_20px_rgba(15,23,42,0.16)] backdrop-blur-xs"
+                      style={{ left: barLeft, top: barTop }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const captured = capturePatchFromTiles(regionSelection.rect);
+                          if (captured) onCopyRegion?.(regionSelection, captured.asset);
+                        }}
+                        className="flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
+                        title="Sao chép vùng này thành mảnh ảnh mới (Ctrl+C)"
+                      >
+                        <Copy className="h-3 w-3" />
+                        <span>Chép</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onReplaceRegionWithText?.(regionSelection)}
+                        className="flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-50 whitespace-nowrap cursor-pointer"
+                        title="Xóa vùng này và gõ chữ tiếng Việt đè lên ngay"
+                      >
+                        <Type className="h-3 w-3" />
+                        <span>Đè chữ</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onCutRegion?.(regionSelection)}
+                        className="flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 whitespace-nowrap cursor-pointer"
+                        title="Cắt / xóa sạch vùng này (Delete)"
+                      >
+                        <Scissors className="h-3 w-3" />
+                        <span>Cắt</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeRegionSelection?.(null)}
+                        className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                        title="Bỏ chọn (Esc)"
+                        aria-label="Bỏ chọn vùng"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+
             {/* Active drag marquee */}
             {marqueeRect && (
               <div
                 className={`pointer-events-none absolute z-50 border ${
                   activeTool === 'cut-image'
-                    ? 'border-blue-600 bg-blue-500/15'
+                    ? 'border-blue-600 bg-blue-500/15 border-dashed'
                     : activeTool === 'redact-box'
                     ? 'border-red-600 bg-red-500/20 border-dashed'
                     : activeTool === 'rect-add'
                     ? 'border-slate-700 bg-slate-500/10'
-                    : 'border-blue-500 bg-blue-500/10'
+                    : 'border-blue-500 bg-blue-500/10 border-dashed'
                 }`}
                 style={{
                   left: marqueeRect.x * zoom,

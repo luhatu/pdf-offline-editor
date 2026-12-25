@@ -25,12 +25,14 @@ import {
   Upload,
 } from 'lucide-react';
 import type {
+  AssetEntry,
   Block,
   DocumentProject,
   ExportOptions,
   MoveMode,
   PageModel,
   Rect,
+  RegionSelection,
   SignatureItem,
   ToolId,
 } from './types/pdf';
@@ -62,12 +64,44 @@ interface PendingPassword {
 
 const ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 
-const TOOL_BUTTONS: Array<{ id: ToolId; label: string; icon: React.ElementType; title: string }> = [
-  { id: 'select', label: 'Chọn', icon: MousePointer2, title: 'Chọn khung, kéo thả dời chỗ, kéo góc đổi cỡ, nhấp đúp sửa chữ (V)' },
-  { id: 'text-add', label: 'Thêm chữ', icon: Type, title: 'Vẽ khung chữ tiếng Việt mới (T)' },
-  { id: 'cut-image', label: 'Cắt hình', icon: Scissors, title: 'Khoanh vùng cắt thành mảnh ảnh 250 DPI để dời (C)' },
-  { id: 'redact-box', label: 'Xóa vùng', icon: Eraser, title: 'Đánh dấu vùng xóa cũ hoàn toàn (R)' },
-  { id: 'rect-add', label: 'Khung', icon: Square, title: 'Vẽ hình chữ nhật che nền / khung viền' },
+const TOOL_BUTTONS: Array<{
+  id: ToolId;
+  label: string;
+  icon: React.ElementType;
+  title: string;
+  touchOnly?: boolean;
+}> = [
+  {
+    id: 'select',
+    label: 'Chọn',
+    icon: MousePointer2,
+    title: 'Chọn khối hoặc khoanh vùng trên trang scan/ảnh: kéo để dời, Delete để cắt (V)',
+  },
+  {
+    id: 'cut-image',
+    label: 'Vùng',
+    icon: Scissors,
+    title: 'Khoanh vùng trên ảnh/scan để dời, cắt, chép hoặc đè chữ (C)',
+    touchOnly: true,
+  },
+  {
+    id: 'text-add',
+    label: 'Thêm chữ',
+    icon: Type,
+    title: 'Nhấp hoặc kéo để thêm khung chữ tiếng Việt (T)',
+  },
+  {
+    id: 'redact-box',
+    label: 'Xóa vùng',
+    icon: Eraser,
+    title: 'Khoanh nhanh để xóa sạch một vùng (R)',
+  },
+  {
+    id: 'rect-add',
+    label: 'Khung',
+    icon: Square,
+    title: 'Vẽ hình chữ nhật che nền hoặc khung viền',
+  },
 ];
 
 export default function App() {
@@ -94,6 +128,12 @@ export default function App() {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [pendingPassword, setPendingPassword] = useState<PendingPassword | null>(null);
   const [passwordInput, setPasswordInput] = useState('');
+  const [regionSelection, setRegionSelection] = useState<{
+    pageId: string;
+    region: RegionSelection;
+  } | null>(null);
+  const [autoEditBlockId, setAutoEditBlockId] = useState<string | null>(null);
+  const clipboardBlocksRef = useRef<Block[]>([]);
 
   const computeFitWidthZoom = useCallback((pageWidthPt: number) => {
     const availW =
@@ -145,6 +185,7 @@ export default function App() {
 
   const scrollToPage = useCallback((pageId: string) => {
     setActivePageId(pageId);
+    setRegionSelection((prev) => (prev && prev.pageId === pageId ? prev : null));
     const slot = pageSlotRefs.current.get(pageId);
     if (slot) {
       slot.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -236,7 +277,7 @@ export default function App() {
         setZoom(computeFitWidthZoom(activePage.widthPt));
         return;
       }
-      if (isInput || !activePage) return;
+      if (isInput || !activePage || showExportModal || showSignModal || pendingPassword) return;
 
       if (e.code === 'Space' && !e.repeat) {
         e.preventDefault();
@@ -247,14 +288,116 @@ export default function App() {
       if (e.key === 'Escape') {
         setActiveTool('select');
         setMatchStyleSourceMode(false);
+        setRegionSelection(null);
         return;
       }
 
-      if (e.key.toLowerCase() === 'v') setActiveTool('select');
-      if (e.key.toLowerCase() === 't') setActiveTool('text-add');
+      // Copy / Paste selected blocks
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
+        if (selectedBlockIds.length > 0) {
+          const toCopy = activePage.blocks.filter(
+            (b) => selectedBlockIds.includes(b.id) && !b.hidden
+          );
+          if (toCopy.length > 0) {
+            e.preventDefault();
+            clipboardBlocksRef.current = structuredClone(toCopy);
+            notify(`Đã sao chép ${toCopy.length} khối (Ctrl+V để dán).`, 'info');
+          }
+        }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v') {
+        if (clipboardBlocksRef.current.length > 0) {
+          e.preventDefault();
+          const maxZ = Math.max(1, ...activePage.blocks.map((b) => b.zIndex));
+          const pasted: Block[] = clipboardBlocksRef.current.map((b, i) => ({
+            ...structuredClone(b),
+            id: makeId('blk'),
+            origin: 'user',
+            originalRect: undefined,
+            rect: {
+              ...b.rect,
+              x: Math.min(activePage.widthPt - b.rect.width, b.rect.x + 12),
+              y: Math.min(activePage.heightPt - b.rect.height, b.rect.y + 12),
+            },
+            zIndex: maxZ + i + 1,
+            locked: false,
+            needsRedaction: false,
+            modified: true,
+          }));
+          commitPageChange((pages) =>
+            pages.map((p) =>
+              p.id === activePage.id ? { ...p, blocks: [...p.blocks, ...pasted] } : p
+            )
+          );
+          setSelectedBlockIds(pasted.map((b) => b.id));
+          setRegionSelection(null);
+          notify(`Đã dán ${pasted.length} khối.`, 'ok');
+        }
+        return;
+      }
+
+      if (e.key.toLowerCase() === 'v' && !e.ctrlKey && !e.metaKey) setActiveTool('select');
+      if (e.key.toLowerCase() === 't' && !e.ctrlKey && !e.metaKey) setActiveTool('text-add');
       if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey) setActiveTool('cut-image');
       if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey) setActiveTool('redact-box');
-      if (e.key.toLowerCase() === 'i') setActiveTool('eyedropper');
+      if (e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey) setActiveTool('eyedropper');
+
+      // Interactive region selection shortcuts: Delete cuts region, Arrows nudge region box
+      if (regionSelection && regionSelection.pageId === activePage.id) {
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          const targetRegion = regionSelection.region;
+          commitPageChange((pages) =>
+            pages.map((p) =>
+              p.id === activePage.id
+                ? {
+                    ...p,
+                    redactions: [
+                      ...p.redactions,
+                      {
+                        id: makeId('red'),
+                        rect: { ...targetRegion.rect },
+                        fillColor: targetRegion.fillColor,
+                        enabled: true,
+                        label: 'Vùng đã cắt',
+                      },
+                    ],
+                  }
+                : p
+            )
+          );
+          setRegionSelection(null);
+          notify('Đã cắt vùng chọn (Ctrl+Z để hoàn tác · Xuất sạch để xóa vĩnh viễn).', 'ok');
+          return;
+        }
+        const rStep = e.shiftKey ? 10 : 1;
+        let rdx = 0;
+        let rdy = 0;
+        if (e.key === 'ArrowLeft') rdx = -rStep;
+        if (e.key === 'ArrowRight') rdx = rStep;
+        if (e.key === 'ArrowUp') rdy = -rStep;
+        if (e.key === 'ArrowDown') rdy = rStep;
+        if (rdx !== 0 || rdy !== 0) {
+          e.preventDefault();
+          setRegionSelection((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  region: {
+                    ...prev.region,
+                    rect: {
+                      ...prev.region.rect,
+                      x: Math.max(0, Math.min(activePage.widthPt - prev.region.rect.width, prev.region.rect.x + rdx)),
+                      y: Math.max(0, Math.min(activePage.heightPt - prev.region.rect.height, prev.region.rect.y + rdy)),
+                    },
+                  },
+                }
+              : null
+          );
+          return;
+        }
+      }
 
       if (selectedBlockIds.length === 0) {
         const scroller = canvasScrollRef.current;
@@ -353,7 +496,23 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [activePage, activePageIndex, project, selectedBlockIds, handleUndo, handleRedo, commitPageChange, clampZoom, computeFitWidthZoom, scrollToPage]);
+  }, [
+    activePage,
+    activePageIndex,
+    project,
+    selectedBlockIds,
+    regionSelection,
+    showExportModal,
+    showSignModal,
+    pendingPassword,
+    handleUndo,
+    handleRedo,
+    commitPageChange,
+    clampZoom,
+    computeFitWidthZoom,
+    scrollToPage,
+    notify,
+  ]);
 
   // Track active page automatically when scrolling across multi-page stack
   useEffect(() => {
@@ -436,6 +595,8 @@ export default function App() {
         setShowPagesDrawer(false);
         setShowInspectorDrawer(false);
         setSelectedBlockIds([]);
+        setRegionSelection(null);
+        setAutoEditBlockId(null);
         setHistoryPast([]);
         setHistoryFuture([]);
         const scanCount = res.pages.filter((p) => p.kind === 'scan').length;
@@ -469,7 +630,7 @@ export default function App() {
     setLoadingText('Đang tạo tài liệu mẫu tiếng Việt…');
     try {
       const bytes = await createSampleVietnamesePdf();
-      await loadPdfBytes(bytes, 'Mau-thu-PDF-Khoi.pdf', false);
+      await loadPdfBytes(bytes, 'Mau-thu-PDF-Offline-Editor.pdf', false);
     } catch (err: unknown) {
       notify(err instanceof Error ? err.message : 'Không tạo được file mẫu.', 'warn');
       setLoadingText(null);
@@ -702,26 +863,319 @@ export default function App() {
     [activePage, project]
   );
 
+  // Upgrade a synchronously-captured preview patch to crisp 3x DPR in the background
+  const upgradePatchToHighRes = useCallback(
+    async (pageId: string, sourceId: string, sourcePageIndex: number, rect: Rect, assetId: string) => {
+      try {
+        const { asset } = await cutPatchFromPage(sourceId, sourcePageIndex, rect, 3);
+        setProject((prev) =>
+          prev
+            ? {
+                ...prev,
+                assets: {
+                  ...prev.assets,
+                  [assetId]: { ...asset, id: assetId },
+                },
+              }
+            : prev
+        );
+      } catch {
+        // Keep synchronous tile preview cleanly if high-res upgrade fails
+        void pageId;
+      }
+    },
+    []
+  );
+
+  const handleCutRegion = useCallback(
+    (pageId: string, region: RegionSelection) => {
+      commitPageChange((pages) =>
+        pages.map((p) =>
+          p.id === pageId
+            ? {
+                ...p,
+                redactions: [
+                  ...p.redactions,
+                  {
+                    id: makeId('red'),
+                    rect: { ...region.rect },
+                    fillColor: region.fillColor,
+                    enabled: true,
+                    label: 'Vùng đã cắt',
+                  },
+                ],
+              }
+            : p
+        )
+      );
+      setRegionSelection(null);
+      notify('Đã cắt vùng chọn (Ctrl+Z để hoàn tác · Xuất sạch để xóa vĩnh viễn).', 'ok');
+    },
+    [commitPageChange, notify]
+  );
+
+  const handleCommitMoveRegion = useCallback(
+    (
+      pageId: string,
+      origRect: Rect,
+      finalRect: Rect,
+      previewAsset: AssetEntry,
+      holeColor: string
+    ) => {
+      if (!project) return;
+      const targetPage = project.pages.find((p) => p.id === pageId);
+      if (!targetPage) return;
+
+      const blockId = makeId('blk');
+      const redactId = makeId('red');
+      const assetId = makeId('patch');
+      const newBlock: Block = {
+        id: blockId,
+        type: 'image-patch',
+        origin: 'user',
+        rect: { ...finalRect },
+        originalRect: { ...origRect },
+        zIndex: Math.max(1, ...targetPage.blocks.map((b) => b.zIndex)) + 1,
+        locked: false,
+        hidden: false,
+        needsRedaction: false,
+        modified: true,
+        assetId,
+        fillHoleColor: holeColor,
+        opacity: 1,
+      };
+      pushPagesSnapshot(project.pages);
+      setProject((prev) =>
+        prev
+          ? {
+              ...prev,
+              assets: {
+                ...prev.assets,
+                [assetId]: { ...previewAsset, id: assetId },
+              },
+              pages: prev.pages.map((p) =>
+                p.id === pageId
+                  ? {
+                      ...p,
+                      blocks: [...p.blocks, newBlock],
+                      redactions: [
+                        ...p.redactions,
+                        {
+                          id: redactId,
+                          rect: { ...origRect },
+                          fillColor: holeColor,
+                          sourceBlockId: blockId,
+                          enabled: true,
+                          label: 'Vùng đã dời',
+                        },
+                      ],
+                    }
+                  : p
+              ),
+            }
+          : prev
+      );
+      setRegionSelection(null);
+      setSelectedBlockIds([blockId]);
+      setActiveTool('select');
+      notify('Đã dời vùng chọn — có thể kéo tiếp, đổi cỡ hoặc nhấn Delete để xóa.', 'ok');
+      void upgradePatchToHighRes(
+        pageId,
+        targetPage.sourceId,
+        targetPage.sourcePageIndex,
+        origRect,
+        assetId
+      );
+    },
+    [project, pushPagesSnapshot, upgradePatchToHighRes, notify]
+  );
+
+  const handleCopyRegion = useCallback(
+    (pageId: string, region: RegionSelection, previewAsset: AssetEntry) => {
+      if (!project) return;
+      const targetPage = project.pages.find((p) => p.id === pageId);
+      if (!targetPage) return;
+
+      const blockId = makeId('blk');
+      const assetId = makeId('patch');
+      const newBlock: Block = {
+        id: blockId,
+        type: 'image-patch',
+        origin: 'user',
+        rect: {
+          x: Math.min(targetPage.widthPt - region.rect.width, region.rect.x + 12),
+          y: Math.min(targetPage.heightPt - region.rect.height, region.rect.y + 12),
+          width: region.rect.width,
+          height: region.rect.height,
+        },
+        zIndex: Math.max(1, ...targetPage.blocks.map((b) => b.zIndex)) + 1,
+        locked: false,
+        hidden: false,
+        needsRedaction: false,
+        modified: true,
+        assetId,
+        fillHoleColor: region.fillColor,
+        opacity: 1,
+      };
+      pushPagesSnapshot(project.pages);
+      setProject((prev) =>
+        prev
+          ? {
+              ...prev,
+              assets: {
+                ...prev.assets,
+                [assetId]: { ...previewAsset, id: assetId },
+              },
+              pages: prev.pages.map((p) =>
+                p.id === pageId ? { ...p, blocks: [...p.blocks, newBlock] } : p
+              ),
+            }
+          : prev
+      );
+      setRegionSelection(null);
+      setSelectedBlockIds([blockId]);
+      notify('Đã sao chép vùng thành mảnh ảnh mới.', 'ok');
+      void upgradePatchToHighRes(
+        pageId,
+        targetPage.sourceId,
+        targetPage.sourcePageIndex,
+        region.rect,
+        assetId
+      );
+    },
+    [project, pushPagesSnapshot, upgradePatchToHighRes, notify]
+  );
+
+  const handleReplaceRegionWithText = useCallback(
+    (pageId: string, region: RegionSelection) => {
+      if (!project) return;
+      const targetPage = project.pages.find((p) => p.id === pageId);
+      if (!targetPage) return;
+
+      const id = makeId('blk');
+      const estSize = Math.max(9, Math.min(18, Math.round(Math.min(region.rect.height * 0.65, 13))));
+      const newBlock: Block = {
+        id,
+        type: 'text',
+        origin: 'user',
+        rect: { ...region.rect },
+        zIndex: Math.max(1, ...targetPage.blocks.map((b) => b.zIndex)) + 1,
+        locked: false,
+        hidden: false,
+        needsRedaction: false,
+        modified: true,
+        text: 'Nhập nội dung mới',
+        fontFamily: 'noto-sans',
+        fontSize: estSize,
+        bold: false,
+        italic: false,
+        textColor: '#111827',
+        textAlign: 'left',
+        lineHeight: 1.25,
+        backgroundMode: 'transparent',
+        backgroundColor: region.fillColor,
+        overflowPolicy: 'grow-push',
+      };
+      commitPageChange((pages) =>
+        pages.map((p) =>
+          p.id === pageId
+            ? {
+                ...p,
+                blocks: [...p.blocks, newBlock],
+                redactions: [
+                  ...p.redactions,
+                  {
+                    id: makeId('red'),
+                    rect: { ...region.rect },
+                    fillColor: region.fillColor,
+                    enabled: true,
+                    label: 'Vùng sửa đè chữ',
+                  },
+                ],
+              }
+            : p
+        )
+      );
+      setRegionSelection(null);
+      setSelectedBlockIds([id]);
+      setAutoEditBlockId(id);
+      setActiveTool('select');
+    },
+    [project, commitPageChange]
+  );
+
   const handleConvertBlockToPatch = async (blockId: string) => {
-    if (!activePage) return;
+    if (!activePage || !project) return;
     const blk = activePage.blocks.find((b) => b.id === blockId);
     if (!blk) return;
     const rect = blk.originalRect ?? blk.rect;
-    await handleCutImagePatch(rect);
-    commitPageChange(
-      (pages) =>
-        pages.map((p) =>
-          p.id === activePage.id
-            ? {
-                ...p,
-                blocks: p.blocks.map((b) =>
-                  b.id === blockId ? { ...b, hidden: true, needsRedaction: true } : b
-                ),
-              }
-            : p
-        ),
-      false
-    );
+    setLoadingText('Đang chuyển khối thành ảnh…');
+    try {
+      const { asset, holeColor } = await cutPatchFromPage(
+        activePage.sourceId,
+        activePage.sourcePageIndex,
+        rect,
+        3
+      );
+      const patchId = makeId('blk');
+      const newBlock: Block = {
+        id: patchId,
+        type: 'image-patch',
+        origin: 'user',
+        rect: { ...rect },
+        originalRect: { ...rect },
+        zIndex: Math.max(1, ...activePage.blocks.map((b) => b.zIndex)) + 1,
+        locked: false,
+        hidden: false,
+        needsRedaction: false,
+        modified: true,
+        assetId: asset.id,
+        fillHoleColor: holeColor,
+        opacity: 1,
+      };
+      pushPagesSnapshot(project.pages);
+      setProject((prev) =>
+        prev
+          ? {
+              ...prev,
+              assets: { ...prev.assets, [asset.id]: asset },
+              pages: prev.pages.map((p) =>
+                p.id === activePage.id
+                  ? {
+                      ...p,
+                      blocks: [
+                        ...p.blocks.map((b) =>
+                          b.id === blockId
+                            ? { ...b, hidden: true, needsRedaction: true, modified: true }
+                            : b
+                        ),
+                        newBlock,
+                      ],
+                      redactions: [
+                        ...p.redactions,
+                        {
+                          id: makeId('red'),
+                          rect: { ...rect },
+                          fillColor: holeColor,
+                          sourceBlockId: patchId,
+                          enabled: true,
+                          label: 'Khối chuyển thành ảnh',
+                        },
+                      ],
+                    }
+                  : p
+              ),
+            }
+          : prev
+      );
+      setSelectedBlockIds([patchId]);
+      setActiveTool('select');
+      notify('Đã chuyển khối thành mảnh ảnh — kéo dời tự do.', 'ok');
+    } catch (err: unknown) {
+      notify(err instanceof Error ? err.message : 'Lỗi chuyển khối thành ảnh.', 'warn');
+    } finally {
+      setLoadingText(null);
+    }
   };
 
   const handleCreateTextBlock = (rect: Rect, bgColor: string) => {
@@ -753,6 +1207,7 @@ export default function App() {
       pages.map((p) => (p.id === activePage.id ? { ...p, blocks: [...p.blocks, newBlock] } : p))
     );
     setSelectedBlockIds([id]);
+    setAutoEditBlockId(id);
     setActiveTool('select');
   };
 
@@ -919,10 +1374,10 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = project.title.replace(/\.pdf$/i, '') + '.pdfkhoi.json';
+    a.download = project.title.replace(/\.pdf$/i, '') + '.pdfeditor.json';
     a.click();
     URL.revokeObjectURL(url);
-    notify('Đã lưu file dự án nháp (.pdfkhoi.json).', 'ok');
+    notify('Đã lưu file dự án nháp (.pdfeditor.json).', 'ok');
   };
 
   const handleDropPdf = async (e: React.DragEvent) => {
@@ -973,14 +1428,14 @@ export default function App() {
       {/* Top Navigation & Tool Header */}
       <header className="flex h-13 shrink-0 items-center justify-between gap-2 sm:gap-4 border-b border-slate-200 bg-white px-2.5 sm:px-4 min-w-0 overflow-hidden">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-          <span className="flex items-center gap-1.5 sm:gap-2 text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
+          <span className="flex items-center gap-1.5 sm:gap-2 text-[12.5px] sm:text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap min-w-0 truncate">
             <img
               src="./icon.svg"
-              alt="PDF Khối"
-              className="h-6 w-6 rounded-[5px]"
+              alt="PDF Offline Editor"
+              className="h-6 w-6 shrink-0 rounded-[5px]"
               referrerPolicy="no-referrer"
             />
-            PDF Khối
+            <span className="truncate">PDF Offline Editor</span>
           </span>
           {project && (
             <>
@@ -1083,7 +1538,9 @@ export default function App() {
                     setActiveTool(t.id);
                   }}
                   title={t.title}
-                  className={`flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  className={`${
+                    t.touchOnly ? 'flex sm:hidden' : 'flex'
+                  } items-center gap-1 rounded px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     activeTool === t.id
                       ? 'bg-white text-blue-700 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
@@ -1095,12 +1552,12 @@ export default function App() {
               ))}
             </div>
 
-            <span className="mx-1.5 h-5 w-px bg-slate-200" aria-hidden="true" />
+            <span className="mx-1 h-5 w-px bg-slate-200" aria-hidden="true" />
 
             <button
               type="button"
               onClick={() => setShowSignModal(true)}
-              className="flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+              className="flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <PenTool className="h-3.5 w-3.5" />
               <span>Chữ ký</span>
@@ -1108,7 +1565,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => imageFileRef.current?.click()}
-              className="flex items-center gap-1.5 rounded px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+              className="flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ImagePlus className="h-3.5 w-3.5" />
               <span>Chèn ảnh</span>
@@ -1253,9 +1710,9 @@ export default function App() {
                 </p>
               </div>
               <div>
-                <h2 className="text-xs font-semibold text-slate-900">Tự nhận diện trang scan</h2>
+                <h2 className="text-xs font-semibold text-slate-900">Sửa ảnh scan trực tiếp</h2>
                 <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                  Tách trang chữ và trang scan, dùng công cụ cắt hình 250 DPI để dời nội dung khó.
+                  Khoanh vùng để chọn luôn — kéo để dời, nhấn Delete để cắt, hoặc đè chữ tiếng Việt ngay lập tức.
                 </p>
               </div>
               <div>
@@ -1430,8 +1887,33 @@ export default function App() {
                       }}
                       onCutImagePatch={(rect) => {
                         if (activePageId !== pg.id) setActivePageId(pg.id);
+                        if (rect.width <= 0) {
+                          setActiveTool('select');
+                          return;
+                        }
                         handleCutImagePatch(rect);
                       }}
+                      regionSelection={
+                        regionSelection && regionSelection.pageId === pg.id
+                          ? regionSelection.region
+                          : null
+                      }
+                      onChangeRegionSelection={(reg) => {
+                        if (!reg) {
+                          setRegionSelection((prev) => (prev?.pageId === pg.id ? null : prev));
+                        } else {
+                          if (activePageId !== pg.id) setActivePageId(pg.id);
+                          setRegionSelection({ pageId: pg.id, region: reg });
+                        }
+                      }}
+                      onCommitMoveRegion={(origRect, finalRect, previewAsset, holeColor) =>
+                        handleCommitMoveRegion(pg.id, origRect, finalRect, previewAsset, holeColor)
+                      }
+                      onCutRegion={(reg) => handleCutRegion(pg.id, reg)}
+                      onCopyRegion={(reg, previewAsset) => handleCopyRegion(pg.id, reg, previewAsset)}
+                      onReplaceRegionWithText={(reg) => handleReplaceRegionWithText(pg.id, reg)}
+                      autoEditBlockId={isActive ? autoEditBlockId : null}
+                      onClearAutoEdit={() => setAutoEditBlockId(null)}
                       onAddRedactionZone={(rect, fillColor) => {
                         commitPageChange((pages) =>
                           pages.map((p) =>
@@ -1452,8 +1934,7 @@ export default function App() {
                               : p
                           )
                         );
-                        setShowRedactionPreview(true);
-                        notify('Đã đánh dấu vùng xóa sạch — chọn Xuất sạch để xóa vĩnh viễn.', 'ok');
+                        notify('Đã xóa vùng chọn (Ctrl+Z để hoàn tác · bật Xem trước vùng xóa trong Thuộc tính trang).', 'ok');
                       }}
                       onToggleRedactionZone={(id) => {
                         commitPageChange((pages) =>
