@@ -62,7 +62,7 @@ export const PageSidebar: React.FC<PageSidebarProps> = ({
             <button
               type="button"
               onClick={onCloseMobile}
-              className="rounded p-1 text-slate-500 hover:bg-slate-100 lg:hidden cursor-pointer"
+              className="rounded p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
               aria-label="Đóng danh sách trang"
             >
               <X className="h-4 w-4" />

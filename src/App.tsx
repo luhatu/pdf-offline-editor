@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Eraser,
   Eye,
@@ -16,6 +18,7 @@ import {
   Redo2,
   Save,
   Scissors,
+  SlidersHorizontal,
   Square,
   Type,
   Undo2,
@@ -46,6 +49,7 @@ import {
 import { PageSidebar } from './components/PageSidebar';
 import { PageCanvas } from './components/PageCanvas';
 import { InspectorPanel } from './components/InspectorPanel';
+import { PagePropsPopover } from './components/PagePropsPopover';
 import { SignatureModal } from './components/SignatureModal';
 import { ExportModal } from './components/ExportModal';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
@@ -84,6 +88,7 @@ export default function App() {
   const [showExportModal, setShowExportModal] = useState(false);
   const [showPagesDrawer, setShowPagesDrawer] = useState(false);
   const [showInspectorDrawer, setShowInspectorDrawer] = useState(false);
+  const [showPagePropsPopover, setShowPagePropsPopover] = useState(false);
   const [loadingText, setLoadingText] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'warn' | 'ok' } | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -91,12 +96,9 @@ export default function App() {
   const [passwordInput, setPasswordInput] = useState('');
 
   const computeFitWidthZoom = useCallback((pageWidthPt: number) => {
-    const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 1024;
     const availW =
       typeof window !== 'undefined'
-        ? isDesktop
-          ? window.innerWidth - 224 - 288 - 64
-          : window.innerWidth - 24
+        ? Math.max(280, window.innerWidth - (window.innerWidth >= 640 ? 64 : 24))
         : 600;
     const z = availW / Math.max(100, pageWidthPt);
     return Math.max(0.35, Math.min(1.5, Math.round(z * 100) / 100));
@@ -106,6 +108,7 @@ export default function App() {
   const mergeFileRef = useRef<HTMLInputElement | null>(null);
   const imageFileRef = useRef<HTMLInputElement | null>(null);
   const canvasScrollRef = useRef<HTMLElement | null>(null);
+  const pageSlotRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const toastTimerRef = useRef<number | null>(null);
 
   const clampZoom = useCallback((val: number) => {
@@ -129,10 +132,24 @@ export default function App() {
     };
   }, [notify]);
 
+  const activePageIndex = useMemo(() => {
+    if (!project || project.pages.length === 0) return 0;
+    const idx = project.pages.findIndex((p) => p.id === activePageId);
+    return idx >= 0 ? idx : 0;
+  }, [project, activePageId]);
+
   const activePage = useMemo(() => {
     if (!project || project.pages.length === 0) return null;
-    return project.pages.find((p) => p.id === activePageId) ?? project.pages[0];
-  }, [project, activePageId]);
+    return project.pages[activePageIndex] ?? project.pages[0];
+  }, [project, activePageIndex]);
+
+  const scrollToPage = useCallback((pageId: string) => {
+    setActivePageId(pageId);
+    const slot = pageSlotRefs.current.get(pageId);
+    if (slot) {
+      slot.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, []);
 
   const selectedBlocks = useMemo(() => {
     if (!activePage) return [];
@@ -239,7 +256,40 @@ export default function App() {
       if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey) setActiveTool('redact-box');
       if (e.key.toLowerCase() === 'i') setActiveTool('eyedropper');
 
-      if (selectedBlockIds.length === 0) return;
+      if (selectedBlockIds.length === 0) {
+        const scroller = canvasScrollRef.current;
+        if (e.key === 'ArrowDown' && scroller) {
+          e.preventDefault();
+          scroller.scrollBy({ top: 180, behavior: 'smooth' });
+          return;
+        }
+        if (e.key === 'ArrowUp' && scroller) {
+          e.preventDefault();
+          scroller.scrollBy({ top: -180, behavior: 'smooth' });
+          return;
+        }
+        if (e.key === 'PageDown' && scroller) {
+          e.preventDefault();
+          scroller.scrollBy({ top: Math.round(scroller.clientHeight * 0.85), behavior: 'smooth' });
+          return;
+        }
+        if (e.key === 'PageUp' && scroller) {
+          e.preventDefault();
+          scroller.scrollBy({ top: -Math.round(scroller.clientHeight * 0.85), behavior: 'smooth' });
+          return;
+        }
+        if (e.key === 'ArrowRight' && project && activePageIndex < project.pages.length - 1) {
+          e.preventDefault();
+          scrollToPage(project.pages[activePageIndex + 1].id);
+          return;
+        }
+        if (e.key === 'ArrowLeft' && project && activePageIndex > 0) {
+          e.preventDefault();
+          scrollToPage(project.pages[activePageIndex - 1].id);
+          return;
+        }
+        return;
+      }
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
@@ -303,7 +353,35 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [activePage, selectedBlockIds, handleUndo, handleRedo, commitPageChange, clampZoom, computeFitWidthZoom]);
+  }, [activePage, activePageIndex, project, selectedBlockIds, handleUndo, handleRedo, commitPageChange, clampZoom, computeFitWidthZoom, scrollToPage]);
+
+  // Track active page automatically when scrolling across multi-page stack
+  useEffect(() => {
+    const scroller = canvasScrollRef.current;
+    if (!scroller || !project || project.pages.length === 0) return;
+    const onScroll = () => {
+      const midY = scroller.getBoundingClientRect().top + scroller.clientHeight * 0.35;
+      let bestId = project.pages[0].id;
+      let bestDist = Infinity;
+      for (const p of project.pages) {
+        const el = pageSlotRefs.current.get(p.id);
+        if (!el) continue;
+        const r = el.getBoundingClientRect();
+        if (r.top <= midY && r.bottom >= midY) {
+          bestId = p.id;
+          break;
+        }
+        const dist = Math.min(Math.abs(r.top - midY), Math.abs(r.bottom - midY));
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestId = p.id;
+        }
+      }
+      setActivePageId((prev) => (prev === bestId ? prev : bestId));
+    };
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    return () => scroller.removeEventListener('scroll', onScroll);
+  }, [project]);
 
   // Ctrl/Cmd + Mouse Wheel zoom over PDF viewport
   useEffect(() => {
@@ -960,14 +1038,14 @@ export default function App() {
               type="button"
               onClick={() => {
                 setShowPagesDrawer((v) => !v);
-                setShowInspectorDrawer(false);
+                setShowPagePropsPopover(false);
               }}
-              className={`flex lg:hidden items-center gap-1 rounded border px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`flex items-center gap-1 rounded border px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 showPagesDrawer
                   ? 'border-blue-600 bg-blue-50 text-blue-700'
                   : 'border-slate-200 text-slate-700 hover:bg-slate-50'
               }`}
-              title="Danh sách trang"
+              title="Hiện / ẩn danh sách trang"
             >
               <PanelLeft className="h-3.5 w-3.5" />
               <span>Trang</span>
@@ -1056,22 +1134,77 @@ export default function App() {
 
             <button
               type="button"
+              data-page-props-toggle="true"
               onClick={() => {
-                setShowInspectorDrawer((v) => !v);
-                setShowPagesDrawer(false);
+                setShowPagePropsPopover((v) => !v);
+                setShowInspectorDrawer(false);
               }}
-              className={`flex lg:hidden items-center gap-1 rounded border px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-                showInspectorDrawer
+              className={`flex items-center gap-1 rounded border px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                showPagePropsPopover
                   ? 'border-blue-600 bg-blue-50 text-blue-700'
                   : 'border-slate-200 text-slate-700 hover:bg-slate-50'
               }`}
-              title="Thuộc tính khối & trang"
+              title="Thuộc tính trang: chế độ đẩy, khung viền, vùng xóa, khóa đầu/chân trang"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Thuộc tính trang</span>
+              <span className="sm:hidden">Trang ▾</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowInspectorDrawer((v) => !v);
+                setShowPagePropsPopover(false);
+              }}
+              className={`flex items-center gap-1 rounded border px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+                showInspectorDrawer || selectedBlockIds.length > 0
+                  ? 'border-blue-600 bg-blue-50 text-blue-700'
+                  : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+              title="Mở bảng chỉnh khối đang chọn"
             >
               <PanelRight className="h-3.5 w-3.5" />
-              <span>Chỉnh</span>
+              <span className="hidden sm:inline">Chỉnh khối</span>
+              <span className="sm:hidden">Chỉnh</span>
             </button>
           </div>
         </div>
+      )}
+
+      {/* Compact top popover for page-level properties */}
+      {project && activePage && showPagePropsPopover && (
+        <PagePropsPopover
+          page={activePage}
+          pageNumber={activePageIndex + 1}
+          totalPages={project.pages.length}
+          warnings={warnings}
+          moveMode={moveMode}
+          showOutlines={showOutlines}
+          showRedactionPreview={showRedactionPreview}
+          onChangeMoveMode={setMoveMode}
+          onToggleOutlines={() => setShowOutlines((v) => !v)}
+          onToggleRedactionPreview={() => setShowRedactionPreview((v) => !v)}
+          onUpdateLocks={(headerY, footerY) => {
+            commitPageChange((pages) =>
+              pages.map((p) =>
+                p.id === activePage.id
+                  ? { ...p, headerLockY: headerY, footerLockY: footerY }
+                  : p
+              )
+            );
+          }}
+          onClearPageRedactions={() => {
+            commitPageChange((pages) =>
+              pages.map((p) => (p.id === activePage.id ? { ...p, redactions: [] } : p))
+            );
+          }}
+          onSelectWarningBlock={(blockId) => {
+            setSelectedBlockIds([blockId]);
+            setShowInspectorDrawer(true);
+          }}
+          onClose={() => setShowPagePropsPopover(false)}
+        />
       )}
 
       {/* Main Content Area */}
@@ -1140,27 +1273,27 @@ export default function App() {
         </main>
       ) : (
         <div className="relative flex flex-1 min-h-0 overflow-hidden">
-          {/* Mobile backdrop for slide-over drawers */}
+          {/* Backdrop for slide-over drawers */}
           {(showPagesDrawer || showInspectorDrawer) && (
             <div
               onClick={() => {
                 setShowPagesDrawer(false);
                 setShowInspectorDrawer(false);
               }}
-              className="fixed inset-0 z-30 bg-slate-900/30 lg:hidden"
+              className="fixed inset-0 z-30 bg-slate-900/20 lg:bg-transparent lg:pointer-events-none"
             />
           )}
 
           <div
             className={`${
-              showPagesDrawer ? 'translate-x-0' : '-translate-x-full'
-            } fixed inset-y-0 left-0 z-40 transition-transform duration-200 lg:static lg:translate-x-0 lg:z-auto`}
+              showPagesDrawer ? 'translate-x-0 shadow-xl' : '-translate-x-full'
+            } fixed inset-y-0 left-0 z-40 transition-transform duration-200`}
           >
           <PageSidebar
             pages={project.pages}
             activePageId={activePage?.id ?? null}
             onSelectPage={(id) => {
-              setActivePageId(id);
+              scrollToPage(id);
               setSelectedBlockIds([]);
               setShowPagesDrawer(false);
             }}
@@ -1211,162 +1344,227 @@ export default function App() {
           </div>
 
           <div className="relative flex flex-1 min-w-0 flex-col overflow-hidden bg-[#eef0f3]">
-          <main ref={canvasScrollRef} className="thin-scroll relative flex-1 min-h-0 overflow-auto pb-16">
-            {activePage && (
-              <PageCanvas
-                page={activePage}
-                assets={project.assets}
-                zoom={zoom}
-                activeTool={activeTool}
-                moveMode={moveMode}
-                selectedBlockIds={selectedBlockIds}
-                showOutlines={showOutlines}
-                showOriginalOnly={showOriginalOnly}
-                showRedactionPreview={showRedactionPreview}
-                matchStyleSourceMode={matchStyleSourceMode}
-                onSelectBlocks={setSelectedBlockIds}
-                onApplyStyleFromBlock={(src) => {
-                  if (selectedBlockIds.length > 0 && activePage) {
-                    const selSet = new Set(selectedBlockIds);
-                    commitPageChange((pages) =>
-                      pages.map((p) =>
-                        p.id === activePage.id
-                          ? {
-                              ...p,
-                              blocks: p.blocks.map((b) =>
-                                selSet.has(b.id) && b.type === 'text'
-                                  ? {
-                                      ...b,
-                                      fontFamily: src.fontFamily,
-                                      fontSize: src.fontSize,
-                                      bold: src.bold,
-                                      italic: src.italic,
-                                      textColor: src.textColor,
-                                      modified: true,
-                                    }
-                                  : b
-                              ),
-                            }
-                          : p
-                      )
-                    );
-                    notify('Đã chép kiểu chữ từ khối mẫu.', 'ok');
-                  }
-                  setMatchStyleSourceMode(false);
-                }}
-                onUpdateBlocks={(nextBlocks, commitHistory, warnMsg) => {
-                  if (!activePage) return;
-                  commitPageChange(
-                    (pages) =>
-                      pages.map((p) =>
-                        p.id === activePage.id ? { ...p, blocks: nextBlocks } : p
-                      ),
-                    !!commitHistory
-                  );
-                  if (warnMsg) notify(warnMsg, 'warn');
-                }}
-                onCreateTextBlock={handleCreateTextBlock}
-                onCreateRectBlock={handleCreateRectBlock}
-                onCutImagePatch={handleCutImagePatch}
-                onAddRedactionZone={(rect, fillColor) => {
-                  if (!activePage) return;
-                  commitPageChange((pages) =>
-                    pages.map((p) =>
-                      p.id === activePage.id
-                        ? {
-                            ...p,
-                            redactions: [
-                              ...p.redactions,
-                              {
-                                id: makeId('red'),
-                                rect,
-                                fillColor,
-                                enabled: true,
-                                label: 'Vùng xóa do người dùng vẽ',
-                              },
-                            ],
-                          }
-                        : p
-                    )
-                  );
-                  setShowRedactionPreview(true);
-                  notify('Đã đánh dấu vùng xóa sạch — chọn Xuất sạch để xóa vĩnh viễn.', 'ok');
-                }}
-                onToggleRedactionZone={(id) => {
-                  if (!activePage) return;
-                  commitPageChange((pages) =>
-                    pages.map((p) =>
-                      p.id === activePage.id
-                        ? {
-                            ...p,
-                            redactions: p.redactions.map((r) =>
-                              r.id === id ? { ...r, enabled: !r.enabled } : r
+          <main ref={canvasScrollRef} className="thin-scroll relative flex-1 min-h-0 overflow-auto">
+            <div className="min-h-full w-fit min-w-full space-y-5 sm:space-y-6 px-3 sm:px-6 pt-3 sm:pt-6 pb-20">
+              {project.pages.map((pg, idx) => {
+                const isActive = pg.id === activePage?.id;
+                const isNear = Math.abs(idx - activePageIndex) <= 1;
+                return (
+                  <div
+                    key={pg.id}
+                    ref={(node) => {
+                      if (node) pageSlotRefs.current.set(pg.id, node);
+                      else pageSlotRefs.current.delete(pg.id);
+                    }}
+                    className="scroll-mt-4"
+                  >
+                    <PageCanvas
+                      page={pg}
+                      assets={project.assets}
+                      zoom={zoom}
+                      activeTool={activeTool}
+                      moveMode={moveMode}
+                      selectedBlockIds={isActive ? selectedBlockIds : []}
+                      showOutlines={showOutlines}
+                      showOriginalOnly={showOriginalOnly}
+                      showRedactionPreview={showRedactionPreview}
+                      matchStyleSourceMode={matchStyleSourceMode}
+                      isNearViewport={isNear}
+                      isActivePage={isActive}
+                      onActivatePage={() => {
+                        if (activePageId !== pg.id) {
+                          setActivePageId(pg.id);
+                          setSelectedBlockIds([]);
+                        }
+                      }}
+                      onSelectBlocks={(ids) => {
+                        if (activePageId !== pg.id) setActivePageId(pg.id);
+                        setSelectedBlockIds(ids);
+                      }}
+                      onApplyStyleFromBlock={(src) => {
+                        if (selectedBlockIds.length > 0) {
+                          const selSet = new Set(selectedBlockIds);
+                          commitPageChange((pages) =>
+                            pages.map((p) =>
+                              p.id === pg.id
+                                ? {
+                                    ...p,
+                                    blocks: p.blocks.map((b) =>
+                                      selSet.has(b.id) && b.type === 'text'
+                                        ? {
+                                            ...b,
+                                            fontFamily: src.fontFamily,
+                                            fontSize: src.fontSize,
+                                            bold: src.bold,
+                                            italic: src.italic,
+                                            textColor: src.textColor,
+                                            modified: true,
+                                          }
+                                        : b
+                                    ),
+                                  }
+                                : p
+                            )
+                          );
+                          notify('Đã chép kiểu chữ từ khối mẫu.', 'ok');
+                        }
+                        setMatchStyleSourceMode(false);
+                      }}
+                      onUpdateBlocks={(nextBlocks, commitHistory, warnMsg) => {
+                        commitPageChange(
+                          (pages) =>
+                            pages.map((p) =>
+                              p.id === pg.id ? { ...p, blocks: nextBlocks } : p
                             ),
-                          }
-                        : p
-                    )
-                  );
-                }}
-                onDeleteRedactionZone={(id) => {
-                  if (!activePage) return;
-                  commitPageChange((pages) =>
-                    pages.map((p) =>
-                      p.id === activePage.id
-                        ? { ...p, redactions: p.redactions.filter((r) => r.id !== id) }
-                        : p
-                    )
-                  );
-                }}
-                onPickColor={(hex) => {
-                  if (selectedBlockIds.length > 0 && activePage) {
-                    const selSet = new Set(selectedBlockIds);
-                    commitPageChange((pages) =>
-                      pages.map((p) =>
-                        p.id === activePage.id
-                          ? {
-                              ...p,
-                              blocks: p.blocks.map((b) =>
-                                selSet.has(b.id)
-                                  ? {
-                                      ...b,
-                                      backgroundMode: 'solid',
-                                      backgroundColor: hex,
-                                      fillHoleColor: hex,
-                                      modified: true,
-                                    }
-                                  : b
-                              ),
-                            }
-                          : p
-                      )
-                    );
-                    notify(`Đã hút màu nền ${hex.toUpperCase()} áp dụng cho khối.`, 'ok');
-                  } else {
-                    notify(`Màu đã hút: ${hex.toUpperCase()} (hãy chọn 1 khối trước để áp dụng).`, 'info');
-                  }
-                  setActiveTool('select');
-                }}
-                onUpdateLocks={(headerY, footerY) => {
-                  if (!activePage) return;
-                  commitPageChange(
-                    (pages) =>
-                      pages.map((p) =>
-                        p.id === activePage.id
-                          ? { ...p, headerLockY: headerY, footerLockY: footerY }
-                          : p
-                      ),
-                    false
-                  );
-                }}
-                onEnsureImageAsset={handleEnsureImageAsset}
-              />
-            )}
+                          !!commitHistory
+                        );
+                        if (warnMsg) notify(warnMsg, 'warn');
+                      }}
+                      onCreateTextBlock={(rect, bgColor) => {
+                        if (activePageId !== pg.id) setActivePageId(pg.id);
+                        handleCreateTextBlock(rect, bgColor);
+                      }}
+                      onCreateRectBlock={(rect) => {
+                        if (activePageId !== pg.id) setActivePageId(pg.id);
+                        handleCreateRectBlock(rect);
+                      }}
+                      onCutImagePatch={(rect) => {
+                        if (activePageId !== pg.id) setActivePageId(pg.id);
+                        handleCutImagePatch(rect);
+                      }}
+                      onAddRedactionZone={(rect, fillColor) => {
+                        commitPageChange((pages) =>
+                          pages.map((p) =>
+                            p.id === pg.id
+                              ? {
+                                  ...p,
+                                  redactions: [
+                                    ...p.redactions,
+                                    {
+                                      id: makeId('red'),
+                                      rect,
+                                      fillColor,
+                                      enabled: true,
+                                      label: 'Vùng xóa do người dùng vẽ',
+                                    },
+                                  ],
+                                }
+                              : p
+                          )
+                        );
+                        setShowRedactionPreview(true);
+                        notify('Đã đánh dấu vùng xóa sạch — chọn Xuất sạch để xóa vĩnh viễn.', 'ok');
+                      }}
+                      onToggleRedactionZone={(id) => {
+                        commitPageChange((pages) =>
+                          pages.map((p) =>
+                            p.id === pg.id
+                              ? {
+                                  ...p,
+                                  redactions: p.redactions.map((r) =>
+                                    r.id === id ? { ...r, enabled: !r.enabled } : r
+                                  ),
+                                }
+                              : p
+                          )
+                        );
+                      }}
+                      onDeleteRedactionZone={(id) => {
+                        commitPageChange((pages) =>
+                          pages.map((p) =>
+                            p.id === pg.id
+                              ? { ...p, redactions: p.redactions.filter((r) => r.id !== id) }
+                              : p
+                          )
+                        );
+                      }}
+                      onPickColor={(hex) => {
+                        if (selectedBlockIds.length > 0) {
+                          const selSet = new Set(selectedBlockIds);
+                          commitPageChange((pages) =>
+                            pages.map((p) =>
+                              p.id === pg.id
+                                ? {
+                                    ...p,
+                                    blocks: p.blocks.map((b) =>
+                                      selSet.has(b.id)
+                                        ? {
+                                            ...b,
+                                            backgroundMode: 'solid',
+                                            backgroundColor: hex,
+                                            fillHoleColor: hex,
+                                            modified: true,
+                                          }
+                                        : b
+                                    ),
+                                  }
+                                : p
+                            )
+                          );
+                          notify(`Đã hút màu nền ${hex.toUpperCase()} áp dụng cho khối.`, 'ok');
+                        } else {
+                          notify(`Màu đã hút: ${hex.toUpperCase()} (hãy chọn 1 khối trước để áp dụng).`, 'info');
+                        }
+                        setActiveTool('select');
+                      }}
+                      onUpdateLocks={(headerY, footerY) => {
+                        commitPageChange(
+                          (pages) =>
+                            pages.map((p) =>
+                              p.id === pg.id
+                                ? { ...p, headerLockY: headerY, footerLockY: footerY }
+                                : p
+                            ),
+                          false
+                        );
+                      }}
+                      onEnsureImageAsset={handleEnsureImageAsset}
+                    />
+                  </div>
+                );
+              })}
+            </div>
           </main>
 
-          {/* Always-visible floating Zoom Dock (never hidden off-screen on iPhone or narrow laptops) */}
+          {/* Always-visible floating Page + Zoom Dock */}
           {activePage && (
             <div className="pointer-events-none fixed lg:absolute inset-x-0 bottom-3 z-20 flex justify-center px-3">
               <div className="pointer-events-auto flex items-center gap-0.5 rounded-full border border-slate-200/90 bg-white/95 px-1.5 py-1 shadow-[0_4px_16px_rgba(15,23,42,0.12)] backdrop-blur-xs">
+                {project.pages.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (activePageIndex > 0) scrollToPage(project.pages[activePageIndex - 1].id);
+                      }}
+                      disabled={activePageIndex <= 0}
+                      className="flex h-7 w-7 items-center justify-center rounded-full text-slate-700 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                      title="Trang trước (←)"
+                      aria-label="Trang trước"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="px-1 font-mono text-xs font-medium text-slate-700 tabular-nums whitespace-nowrap">
+                      {activePageIndex + 1}/{project.pages.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (activePageIndex < project.pages.length - 1) {
+                          scrollToPage(project.pages[activePageIndex + 1].id);
+                        }
+                      }}
+                      disabled={activePageIndex >= project.pages.length - 1}
+                      className="flex h-7 w-7 items-center justify-center rounded-full text-slate-700 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+                      title="Trang sau (→)"
+                      aria-label="Trang sau"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="mx-0.5 h-4 w-px bg-slate-200" aria-hidden="true" />
+                  </>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setZoom((z) => clampZoom(z - 0.15))}
@@ -1427,26 +1625,19 @@ export default function App() {
             <div
               className={`${
                 showInspectorDrawer ? 'translate-x-0' : 'translate-x-full'
-              } fixed inset-y-0 right-0 z-40 transition-transform duration-200 lg:static lg:translate-x-0 lg:z-auto`}
+              } fixed inset-y-0 right-0 z-40 transition-transform duration-200`}
             >
             <InspectorPanel
               page={activePage}
               selectedBlocks={selectedBlocks}
-              warnings={warnings}
-              moveMode={moveMode}
-              showOutlines={showOutlines}
-              showRedactionPreview={showRedactionPreview}
               matchStyleSourceMode={matchStyleSourceMode}
-              onChangeMoveMode={setMoveMode}
-              onToggleOutlines={() => setShowOutlines((v) => !v)}
-              onToggleRedactionPreview={() => setShowRedactionPreview((v) => !v)}
               onStartEyedropper={() => {
                 setActiveTool('eyedropper');
                 setShowInspectorDrawer(false);
                 notify('Chạm lên vùng màu trên trang PDF để hút màu nền.', 'info');
               }}
               onToggleMatchStyle={() => setMatchStyleSourceMode((v) => !v)}
-              onCloseMobile={() => setShowInspectorDrawer(false)}
+              onClose={() => setShowInspectorDrawer(false)}
               onUpdateBlock={handleUpdateBlock}
               onDeleteSelected={() => {
                 if (!activePage || selectedBlockIds.length === 0) return;
@@ -1522,21 +1713,6 @@ export default function App() {
                 const zs = activePage.blocks.map((b) => b.zIndex);
                 const nextZ = dir === 'front' ? Math.max(...zs, 1) + 1 : Math.min(...zs, 1) - 1;
                 handleUpdateBlock(id, { zIndex: nextZ }, true);
-              }}
-              onUpdateLocks={(headerY, footerY) => {
-                commitPageChange((pages) =>
-                  pages.map((p) =>
-                    p.id === activePage.id
-                      ? { ...p, headerLockY: headerY, footerLockY: footerY }
-                      : p
-                  )
-                );
-              }}
-              onSelectBlockById={(id) => setSelectedBlockIds([id])}
-              onClearPageRedactions={() => {
-                commitPageChange((pages) =>
-                  pages.map((p) => (p.id === activePage.id ? { ...p, redactions: [] } : p))
-                );
               }}
             />
             </div>

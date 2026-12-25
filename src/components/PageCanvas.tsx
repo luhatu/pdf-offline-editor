@@ -44,6 +44,9 @@ interface PageCanvasProps {
   onPickColor: (hex: string) => void;
   onUpdateLocks: (headerY: number | null, footerY: number | null) => void;
   onEnsureImageAsset?: (blockId: string) => void;
+  isNearViewport?: boolean;
+  isActivePage?: boolean;
+  onActivatePage?: () => void;
 }
 
 type HandleDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -196,6 +199,9 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   onPickColor,
   onUpdateLocks,
   onEnsureImageAsset,
+  isNearViewport = true,
+  isActivePage = true,
+  onActivatePage,
 }) => {
   const pageBoxRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -291,13 +297,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   }, [page.id, page.heightPt, zoom]);
 
   const mountedTiles = useMemo(() => {
+    if (!isNearViewport) return [];
     if (allTiles.length <= 2) return allTiles;
     const bufferPt = tileHeightPt;
     const lo = Math.max(0, visibleRangePt.top - bufferPt);
     const hi = Math.min(page.heightPt, visibleRangePt.bottom + bufferPt);
     const visible = allTiles.filter((t) => t.y1Pt >= lo && t.y0Pt <= hi);
     return visible.length > 0 ? visible : [allTiles[0]];
-  }, [allTiles, tileHeightPt, visibleRangePt, page.heightPt]);
+  }, [isNearViewport, allTiles, tileHeightPt, visibleRangePt, page.heightPt]);
 
   const handleRegisterTile = useMemo(
     () => (index: number, entry: RegisteredTile | null) => {
@@ -664,6 +671,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
   const handleOverlayPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || showOriginalOnly) return;
+    if (!isActivePage && onActivatePage) onActivatePage();
     const pt = clientToPt(e.clientX, e.clientY);
 
     if (activeTool === 'eyedropper') {
@@ -719,6 +727,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   const handleBlockPointerDown = (e: React.PointerEvent, block: Block) => {
     if (e.button !== 0 || showOriginalOnly || activeTool !== 'select') return;
     e.stopPropagation();
+    if (!isActivePage && onActivatePage) onActivatePage();
 
     if (matchStyleSourceMode) {
       onApplyStyleFromBlock(block);
@@ -857,16 +866,20 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   const visibleBlocks = [...page.blocks].sort((a, b) => a.zIndex - b.zIndex);
 
   return (
-    <div className="relative min-h-full w-fit min-w-full p-3 sm:p-8">
-      <div
-        ref={pageBoxRef}
-        className="relative mx-auto bg-white shadow-[0_1px_3px_rgba(15,23,42,0.12),0_12px_32px_rgba(15,23,42,0.08)]"
-        style={{
-          width: widthPx,
-          height: heightPx,
-          transform: page.addedRotation ? `rotate(${page.addedRotation}deg)` : undefined,
-        }}
-      >
+    <div
+      ref={pageBoxRef}
+      onPointerDown={() => {
+        if (!isActivePage && onActivatePage) onActivatePage();
+      }}
+      className={`relative mx-auto bg-white shadow-[0_1px_3px_rgba(15,23,42,0.12),0_12px_32px_rgba(15,23,42,0.08)] ${
+        isActivePage ? 'ring-1 ring-blue-500/25' : ''
+      }`}
+      style={{
+        width: widthPx,
+        height: heightPx,
+        transform: page.addedRotation ? `rotate(${page.addedRotation}deg)` : undefined,
+      }}
+    >
         {mountedTiles.map((tile) => (
           <PdfTile
             key={`${page.sourceId}_${page.sourcePageIndex}_${tile.index}_${allTiles.length}`}
@@ -1244,6 +1257,5 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           </div>
         )}
       </div>
-    </div>
   );
 };
