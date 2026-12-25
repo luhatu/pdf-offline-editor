@@ -12,12 +12,10 @@ import {
   PanelLeft,
   PanelRight,
   PenTool,
-  Pipette,
   Plus,
   Redo2,
   Save,
   Scissors,
-  ShieldAlert,
   Square,
   Type,
   Undo2,
@@ -58,13 +56,14 @@ interface PendingPassword {
   merge: boolean;
 }
 
+const ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
+
 const TOOL_BUTTONS: Array<{ id: ToolId; label: string; icon: React.ElementType; title: string }> = [
-  { id: 'select', label: 'Chọn', icon: MousePointer2, title: 'Chọn, kéo thả, dãn khung, nhấp đúp sửa chữ (V)' },
+  { id: 'select', label: 'Chọn', icon: MousePointer2, title: 'Chọn khung, kéo thả dời chỗ, kéo góc đổi cỡ, nhấp đúp sửa chữ (V)' },
   { id: 'text-add', label: 'Thêm chữ', icon: Type, title: 'Vẽ khung chữ tiếng Việt mới (T)' },
   { id: 'cut-image', label: 'Cắt hình', icon: Scissors, title: 'Khoanh vùng cắt thành mảnh ảnh 250 DPI để dời (C)' },
   { id: 'redact-box', label: 'Xóa vùng', icon: Eraser, title: 'Đánh dấu vùng xóa cũ hoàn toàn (R)' },
   { id: 'rect-add', label: 'Khung', icon: Square, title: 'Vẽ hình chữ nhật che nền / khung viền' },
-  { id: 'eyedropper', label: 'Hút màu', icon: Pipette, title: 'Chấm lên trang để hút màu nền chính xác (I)' },
 ];
 
 export default function App() {
@@ -106,7 +105,12 @@ export default function App() {
   const openFileRef = useRef<HTMLInputElement | null>(null);
   const mergeFileRef = useRef<HTMLInputElement | null>(null);
   const imageFileRef = useRef<HTMLInputElement | null>(null);
+  const canvasScrollRef = useRef<HTMLElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  const clampZoom = useCallback((val: number) => {
+    return Math.max(0.25, Math.min(3, Math.round(val * 100) / 100));
+  }, []);
 
   const notify = useCallback((text: string, tone: 'info' | 'warn' | 'ok' = 'info') => {
     setToast({ text, tone });
@@ -197,6 +201,24 @@ export default function App() {
         handleRedo();
         return;
       }
+      if ((e.metaKey || e.ctrlKey) && (e.key === '=' || e.key === '+')) {
+        if (!activePage) return;
+        e.preventDefault();
+        setZoom((z) => clampZoom(z + 0.15));
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === '-') {
+        if (!activePage) return;
+        e.preventDefault();
+        setZoom((z) => clampZoom(z - 0.15));
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === '0') {
+        if (!activePage) return;
+        e.preventDefault();
+        setZoom(computeFitWidthZoom(activePage.widthPt));
+        return;
+      }
       if (isInput || !activePage) return;
 
       if (e.code === 'Space' && !e.repeat) {
@@ -281,7 +303,21 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [activePage, selectedBlockIds, handleUndo, handleRedo, commitPageChange]);
+  }, [activePage, selectedBlockIds, handleUndo, handleRedo, commitPageChange, clampZoom, computeFitWidthZoom]);
+
+  // Ctrl/Cmd + Mouse Wheel zoom over PDF viewport
+  useEffect(() => {
+    const el = canvasScrollRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.12 : -0.12;
+      setZoom((z) => clampZoom(z + delta));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [activePage?.id, clampZoom]);
 
   const loadPdfBytes = async (
     bytes: Uint8Array,
@@ -955,21 +991,7 @@ export default function App() {
             </button>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowRedactionPreview((v) => !v)}
-              className={`flex items-center gap-1.5 rounded border px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-                showRedactionPreview
-                  ? 'border-red-500 bg-red-50 text-red-700'
-                  : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-              }`}
-              title="Hiện các vùng sẽ bị xóa vĩnh viễn khi Xuất sạch"
-            >
-              <ShieldAlert className="h-3.5 w-3.5" />
-              <span>Vùng xóa</span>
-            </button>
-
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onPointerDown={() => setShowOriginalOnly(true)}
@@ -985,35 +1007,6 @@ export default function App() {
               <Eye className="h-3.5 w-3.5" />
               <span>{showOriginalOnly ? 'Bản gốc' : 'Xem gốc'}</span>
             </button>
-
-            <span className="h-5 w-px bg-slate-200" aria-hidden="true" />
-
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setZoom((z) => Math.max(0.35, Math.round((z - 0.15) * 100) / 100))}
-                className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
-                aria-label="Thu nhỏ"
-              >
-                <Minus className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setZoom(computeFitWidthZoom(activePage.widthPt))}
-                className="w-12 rounded px-1 py-0.5 text-center font-mono text-xs text-slate-700 tabular-nums hover:bg-slate-100 cursor-pointer"
-                title="Nhấn để căn vừa chiều ngang màn hình"
-              >
-                {Math.round(zoom * 100)}%
-              </button>
-              <button
-                type="button"
-                onClick={() => setZoom((z) => Math.min(2.5, Math.round((z + 0.15) * 100) / 100))}
-                className="rounded p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
-                aria-label="Phóng to"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-            </div>
 
             <button
               type="button"
@@ -1167,10 +1160,12 @@ export default function App() {
               });
             }}
             onMergePdf={() => mergeFileRef.current?.click()}
+            onCloseMobile={() => setShowPagesDrawer(false)}
           />
           </div>
 
-          <main className="thin-scroll relative flex-1 min-w-0 overflow-auto bg-[#eef0f3]">
+          <div className="relative flex flex-1 min-w-0 flex-col overflow-hidden bg-[#eef0f3]">
+          <main ref={canvasScrollRef} className="thin-scroll relative flex-1 min-h-0 overflow-auto pb-16">
             {activePage && (
               <PageCanvas
                 page={activePage}
@@ -1321,6 +1316,66 @@ export default function App() {
             )}
           </main>
 
+          {/* Always-visible floating Zoom Dock (never hidden off-screen on iPhone or narrow laptops) */}
+          {activePage && (
+            <div className="pointer-events-none fixed lg:absolute inset-x-0 bottom-3 z-20 flex justify-center px-3">
+              <div className="pointer-events-auto flex items-center gap-0.5 rounded-full border border-slate-200/90 bg-white/95 px-1.5 py-1 shadow-[0_4px_16px_rgba(15,23,42,0.12)] backdrop-blur-xs">
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => clampZoom(z - 0.15))}
+                  disabled={zoom <= 0.25}
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-slate-700 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                  title="Thu nhỏ trang (Ctrl + -)"
+                  aria-label="Thu nhỏ trang"
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                </button>
+                <select
+                  value={
+                    ZOOM_PRESETS.some((p) => Math.abs(p - zoom) < 0.01)
+                      ? String(ZOOM_PRESETS.find((p) => Math.abs(p - zoom) < 0.01))
+                      : 'custom'
+                  }
+                  onChange={(e) => {
+                    if (e.target.value !== 'custom') setZoom(parseFloat(e.target.value));
+                  }}
+                  className="h-7 rounded px-1.5 text-center font-mono text-xs font-medium text-slate-800 tabular-nums bg-transparent hover:bg-slate-100 focus:outline-none cursor-pointer"
+                  aria-label="Mức phóng đại"
+                  title="Chọn mức zoom trang"
+                >
+                  {!ZOOM_PRESETS.some((p) => Math.abs(p - zoom) < 0.01) && (
+                    <option value="custom">{Math.round(zoom * 100)}%</option>
+                  )}
+                  {ZOOM_PRESETS.map((p) => (
+                    <option key={p} value={String(p)}>
+                      {Math.round(p * 100)}%
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setZoom((z) => clampZoom(z + 0.15))}
+                  disabled={zoom >= 3}
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-slate-700 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                  title="Phóng to trang (Ctrl + +)"
+                  aria-label="Phóng to trang"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+                <span className="mx-0.5 h-4 w-px bg-slate-200" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={() => setZoom(computeFitWidthZoom(activePage.widthPt))}
+                  className="h-7 rounded-full px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
+                  title="Căn vừa chiều ngang màn hình (Ctrl + 0)"
+                >
+                  Vừa
+                </button>
+              </div>
+            </div>
+          )}
+          </div>
+
           {activePage && (
             <div
               className={`${
@@ -1338,8 +1393,13 @@ export default function App() {
               onChangeMoveMode={setMoveMode}
               onToggleOutlines={() => setShowOutlines((v) => !v)}
               onToggleRedactionPreview={() => setShowRedactionPreview((v) => !v)}
-              onStartEyedropper={() => setActiveTool('eyedropper')}
+              onStartEyedropper={() => {
+                setActiveTool('eyedropper');
+                setShowInspectorDrawer(false);
+                notify('Chạm lên vùng màu trên trang PDF để hút màu nền.', 'info');
+              }}
               onToggleMatchStyle={() => setMatchStyleSourceMode((v) => !v)}
+              onCloseMobile={() => setShowInspectorDrawer(false)}
               onUpdateBlock={handleUpdateBlock}
               onDeleteSelected={() => {
                 if (!activePage || selectedBlockIds.length === 0) return;
@@ -1459,7 +1519,7 @@ export default function App() {
       {/* Toast notification */}
       {toast && (
         <div
-          className={`fixed bottom-4 right-4 z-50 flex items-center gap-2 rounded-md border px-3.5 py-2 text-xs font-medium shadow-md ${
+          className={`fixed bottom-16 right-3 sm:right-4 z-50 flex max-w-[calc(100vw-24px)] items-center gap-2 rounded-md border px-3.5 py-2 text-xs font-medium shadow-md ${
             toast.tone === 'ok'
               ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
               : toast.tone === 'warn'

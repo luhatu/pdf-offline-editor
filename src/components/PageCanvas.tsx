@@ -58,6 +58,7 @@ interface DragState {
   handle?: HandleDir;
   initialBlocks?: Block[];
   anchorId?: string;
+  dragSelectionIds?: string[];
 }
 
 const HANDLES: Array<{ dir: HandleDir; className: string }> = [
@@ -204,6 +205,8 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [hoverColor, setHoverColor] = useState<string | null>(null);
+  const [liveBadge, setLiveBadge] = useState<{ x: number; y: number; text: string } | null>(null);
+  const hasMovedRef = useRef(false);
   const [visibleRangePt, setVisibleRangePt] = useState<{ top: number; bottom: number }>({
     top: 0,
     bottom: Math.min(page.heightPt, 1800),
@@ -393,7 +396,11 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       }
 
       if (dragState.kind === 'move' && dragState.initialBlocks && dragState.anchorId) {
-        const selectedSet = new Set(selectedBlockIds);
+        if (!hasMovedRef.current && Math.hypot(e.clientX - dragState.startClientX, e.clientY - dragState.startClientY) < 2) {
+          return;
+        }
+        hasMovedRef.current = true;
+        const selectedSet = new Set(dragState.dragSelectionIds ?? selectedBlockIds);
         const anchorOrig = dragState.initialBlocks.find((b) => b.id === dragState.anchorId);
         if (!anchorOrig) return;
 
@@ -413,6 +420,11 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         const sdx = snappedRect.x - anchorOrig.rect.x;
         const sdy = snappedRect.y - anchorOrig.rect.y;
         setSnapGuides(guides);
+        setLiveBadge({
+          x: snappedRect.x * zoom,
+          y: Math.max(4, snappedRect.y * zoom - 24),
+          text: `${Math.round(snappedRect.x)}, ${Math.round(snappedRect.y)} pt`,
+        });
 
         let nextBlocks = dragState.initialBlocks.map((b) => {
           if (!selectedSet.has(b.id) || b.locked) return b;
@@ -517,6 +529,12 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           hitBarrier = pushed.hitBarrier;
         }
 
+        setLiveBadge({
+          x: nextRect.x * zoom,
+          y: Math.max(4, nextRect.y * zoom - 24),
+          text: `${Math.round(nextRect.width)} × ${Math.round(nextRect.height)} pt`,
+        });
+        hasMovedRef.current = true;
         latestBlocksRef.current = nextBlocks;
         onUpdateBlocks(
           nextBlocks,
@@ -567,18 +585,24 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           onCreateTextBlock(box, sampleBgForRectPt(box));
         }
       } else if (dragState.kind === 'move' || dragState.kind === 'resize') {
-        onUpdateBlocks(latestBlocksRef.current, true, null);
+        if (hasMovedRef.current) {
+          onUpdateBlocks(latestBlocksRef.current, true, null);
+        }
       }
 
+      hasMovedRef.current = false;
+      setLiveBadge(null);
       setSnapGuides([]);
       setDragState(null);
     };
 
     window.addEventListener('pointermove', handleMove);
     window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
     return () => {
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
     };
   }, [dragState, page, zoom, selectedBlockIds, moveMode, activeTool, renderScale]);
 
@@ -611,6 +635,11 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     }
 
     setEditingBlockId(null);
+    // On touch devices, let dragging empty space scroll the PDF naturally instead of trapping marquee select
+    if (e.pointerType === 'touch') {
+      onSelectBlocks([]);
+      return;
+    }
     setDragState({
       kind: 'marquee-select',
       startClientX: e.clientX,
@@ -657,6 +686,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
     if (block.locked) return;
 
+    hasMovedRef.current = false;
     setDragState({
       kind: 'move',
       startClientX: e.clientX,
@@ -667,6 +697,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       currPtY: pt.y,
       initialBlocks: page.blocks.map((b) => ({ ...b, rect: { ...b.rect } })),
       anchorId: block.id,
+      dragSelectionIds: nextSelected,
     });
   };
 
@@ -675,6 +706,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     e.preventDefault();
     if (block.locked) return;
     const pt = clientToPt(e.clientX, e.clientY);
+    hasMovedRef.current = false;
     setDragState({
       kind: 'resize',
       startClientX: e.clientX,
@@ -686,6 +718,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       handle: dir,
       initialBlocks: page.blocks.map((b) => ({ ...b, rect: { ...b.rect } })),
       anchorId: block.id,
+      dragSelectionIds: [block.id],
     });
   };
 
@@ -750,10 +783,10 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   const visibleBlocks = [...page.blocks].sort((a, b) => a.zIndex - b.zIndex);
 
   return (
-    <div className="relative flex min-h-full items-start justify-center p-3 sm:p-8">
+    <div className="relative min-h-full w-fit min-w-full p-3 sm:p-8">
       <div
         ref={pageBoxRef}
-        className="relative bg-white shadow-[0_1px_3px_rgba(15,23,42,0.12),0_12px_32px_rgba(15,23,42,0.08)]"
+        className="relative mx-auto bg-white shadow-[0_1px_3px_rgba(15,23,42,0.12),0_12px_32px_rgba(15,23,42,0.08)]"
         style={{
           width: widthPx,
           height: heightPx,
@@ -900,15 +933,23 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
                   }}
                   className={`absolute select-none ${
                     isSelected
-                      ? 'outline-2 outline-blue-600'
+                      ? 'outline-2 outline-blue-600 touch-none'
                       : isOverflowWarn
                       ? 'outline-2 outline-red-500'
                       : showOutlines
                       ? blk.locked
                         ? 'outline-1 outline-dashed outline-amber-500/70'
-                        : 'hover:outline-1 hover:outline-blue-500/70 outline-1 outline-dashed outline-slate-400/55'
+                        : 'hover:outline-1 hover:outline-blue-500/80 outline-1 outline-dashed outline-slate-400/55'
+                      : 'hover:outline-1 hover:outline-blue-400/60'
+                  } ${
+                    blk.locked
+                      ? 'cursor-not-allowed'
+                      : activeTool === 'select' && !isEditing
+                      ? isSelected
+                        ? 'cursor-move'
+                        : 'cursor-pointer'
                       : ''
-                  } ${blk.locked ? 'cursor-not-allowed' : ''}`}
+                  }`}
                 >
                   {/* Image or cut-out patch */}
                   {(blk.type === 'image' || blk.type === 'image-patch') &&
@@ -981,7 +1022,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
                     </span>
                   )}
 
-                  {/* Resize handles */}
+                  {/* Resize handles — large invisible hit target for easy mouse & touch grabbing */}
                   {isSelected &&
                     !blk.locked &&
                     !isEditing &&
@@ -990,12 +1031,23 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
                       <div
                         key={hd.dir}
                         onPointerDown={(e) => handleHandlePointerDown(e, blk, hd.dir)}
-                        className={`absolute h-2.5 w-2.5 rounded-[1px] border border-blue-700 bg-white ${hd.className}`}
+                        className={`absolute z-50 flex h-3 w-3 items-center justify-center rounded-[2px] border-[1.5px] border-blue-700 bg-white shadow-xs touch-none before:absolute before:-inset-2.5 before:content-[''] ${hd.className}`}
+                        title="Kéo để thay đổi kích thước"
                       />
                     ))}
                 </div>
               );
             })}
+
+            {/* Live coordinate / dimension badge while dragging or resizing */}
+            {liveBadge && (
+              <div
+                className="pointer-events-none absolute z-50 rounded bg-slate-900/90 px-2 py-0.5 font-mono text-[10px] font-medium text-white shadow-sm tabular-nums whitespace-nowrap"
+                style={{ left: liveBadge.x, top: liveBadge.y }}
+              >
+                {liveBadge.text}
+              </div>
+            )}
 
             {/* Redaction preview overlay for modified/hidden/moved extracted blocks */}
             {showRedactionPreview &&

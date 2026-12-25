@@ -77,8 +77,8 @@ export const OfflineBanner: React.FC = () => {
   if (isOnline) return null;
 
   return (
-    <div className="fixed bottom-3 left-3 z-50 flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 shadow-sm">
-      <WifiOff className="h-3.5 w-3.5" />
+    <div className="fixed bottom-16 left-3 z-50 flex max-w-[calc(100vw-24px)] items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 shadow-sm">
+      <WifiOff className="h-3.5 w-3.5 shrink-0" />
       <span>Đang offline — ứng dụng chạy từ bộ nhớ cục bộ</span>
     </div>
   );

@@ -18,6 +18,7 @@ import {
   SplitSquareVertical,
   Trash2,
   Unlock,
+  X,
 } from 'lucide-react';
 import type {
   BackgroundMode,
@@ -54,6 +55,7 @@ interface InspectorPanelProps {
   onUpdateLocks: (headerY: number | null, footerY: number | null) => void;
   onSelectBlockById: (id: string) => void;
   onClearPageRedactions: () => void;
+  onCloseMobile?: () => void;
 }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
@@ -80,6 +82,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onUpdateLocks,
   onSelectBlockById,
   onClearPageRedactions,
+  onCloseMobile,
 }) => {
   const single = selectedBlocks.length === 1 ? selectedBlocks[0] : null;
   const redactCount =
@@ -90,7 +93,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   return (
     <aside className="flex h-full w-[288px] max-w-[90vw] shrink-0 flex-col border-l border-slate-200 bg-white">
-      <div className="border-b border-slate-200 px-4 py-2.5">
+      <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5">
         <h2 className="text-xs font-semibold text-slate-900">
           {selectedBlocks.length === 0
             ? 'Thuộc tính trang'
@@ -104,6 +107,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               : 'Khung hình'
             : `Đang chọn ${selectedBlocks.length} khối`}
         </h2>
+        {onCloseMobile && (
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            className="rounded p-1 text-slate-500 hover:bg-slate-100 lg:hidden cursor-pointer"
+            aria-label="Đóng bảng thuộc tính"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
       <div className="thin-scroll flex-1 overflow-y-auto divide-y divide-slate-100">
@@ -551,7 +564,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     className="flex items-center justify-center gap-1 rounded border border-slate-200 px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                   >
                     <Scissors className="h-3 w-3" />
-                    <span>Cắt thành ảnh</span>
+                    <span>Chuyển thành ảnh</span>
                   </button>
                 )}
                 <button
