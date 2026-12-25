@@ -578,6 +578,52 @@ export default function App() {
     }
   };
 
+  const extractingAssetsRef = useRef<Set<string>>(new Set());
+
+  const handleEnsureImageAsset = useCallback(
+    async (blockId: string) => {
+      if (!activePage || !project) return;
+      if (extractingAssetsRef.current.has(blockId)) return;
+      const blk = activePage.blocks.find((b) => b.id === blockId);
+      if (!blk || blk.type !== 'image-patch' || blk.origin !== 'extracted' || blk.assetId) return;
+
+      extractingAssetsRef.current.add(blockId);
+      try {
+        const { asset, holeColor } = await cutPatchFromPage(
+          activePage.sourceId,
+          activePage.sourcePageIndex,
+          blk.originalRect ?? blk.rect,
+          3
+        );
+        setProject((prev) =>
+          prev
+            ? {
+                ...prev,
+                assets: { ...prev.assets, [asset.id]: asset },
+                pages: prev.pages.map((p) =>
+                  p.id === activePage.id
+                    ? {
+                        ...p,
+                        blocks: p.blocks.map((b) =>
+                          b.id === blockId
+                            ? { ...b, assetId: asset.id, fillHoleColor: holeColor }
+                            : b
+                        ),
+                      }
+                    : p
+                ),
+              }
+            : prev
+        );
+      } catch {
+        // leave empty safely; user can also retry or delete
+      } finally {
+        extractingAssetsRef.current.delete(blockId);
+      }
+    },
+    [activePage, project]
+  );
+
   const handleConvertBlockToPatch = async (blockId: string) => {
     if (!activePage) return;
     const blk = activePage.blocks.find((b) => b.id === blockId);
@@ -623,7 +669,7 @@ export default function App() {
       lineHeight: 1.25,
       backgroundMode: 'transparent',
       backgroundColor: bgColor,
-      overflowPolicy: 'shrink',
+      overflowPolicy: 'grow-push',
     };
     commitPageChange((pages) =>
       pages.map((p) => (p.id === activePage.id ? { ...p, blocks: [...p.blocks, newBlock] } : p))
@@ -1312,6 +1358,7 @@ export default function App() {
                     false
                   );
                 }}
+                onEnsureImageAsset={handleEnsureImageAsset}
               />
             )}
           </main>

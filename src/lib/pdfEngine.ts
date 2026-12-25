@@ -560,11 +560,12 @@ export async function openPdfFile(
           baseRotation = 0;
         }
 
-        // Smart block extraction: flatten all lines & merge consecutive same-format lines into unified paragraph blocks
-        const stext = page.toStructuredText('preserve-whitespace');
+        // Smart block extraction: extract both text blocks AND selectable image blocks from PDF
+        const stext = page.toStructuredText('preserve-whitespace,preserve-images');
         let charCount = 0;
         let hasLargeImage = false;
         const blocks: Block[] = [];
+        const extractedImages: Rect[] = [];
         try {
           const parsed = JSON.parse(stext.asJSON()) as { blocks?: RawStextBlock[] };
           const rawBlocks = parsed.blocks ?? [];
@@ -588,6 +589,15 @@ export async function openPdfFile(
             if (rb.type === 'image') {
               const areaRatio = (rect.width * rect.height) / (widthPt * heightPt);
               if (areaRatio > 0.35) hasLargeImage = true;
+              // Skip tiny hairline icons (<14pt) and full-page scan backgrounds (>85% page area)
+              if (rect.width >= 14 && rect.height >= 14 && areaRatio < 0.85) {
+                extractedImages.push({
+                  x: Math.max(0, rect.x),
+                  y: Math.max(0, rect.y),
+                  width: Math.min(widthPt - Math.max(0, rect.x), rect.width),
+                  height: Math.min(heightPt - Math.max(0, rect.y), rect.height),
+                });
+              }
               continue;
             }
             if (rb.type === 'text' && rb.lines && rb.lines.length > 0) {
@@ -756,13 +766,6 @@ export async function openPdfFile(
               }
             }
 
-            const joinedText = rows
-              .map((row) => row.map((r) => r.text.trim()).join(' '))
-              .join('\n')
-              .trim();
-            if (!joinedText) continue;
-            charCount += joinedText.replace(/\s+/g, '').length;
-
             let x0 = Infinity;
             let y0 = Infinity;
             let x1 = -Infinity;
@@ -775,6 +778,47 @@ export async function openPdfFile(
             }
 
             const first = grp[0];
+            const blockMaxRight = x1;
+            const blockW = Math.max(6, x1 - x0);
+            const listMarkerRe = /^([-•*+–—▪▸]|\d+[.)]|[a-zA-Z][.)])\s+/;
+
+            // Smart soft-wrap joining: join consecutive prose lines with spaces so resizing reflows cleanly like Word,
+            // while keeping deliberate line breaks (headings, bullets, short standalone lines, wide gaps).
+            const rowInfos = rows.map((row) => {
+              const txt = row.map((r) => r.text.trim()).join(' ').trim();
+              const rx1 = Math.max(...row.map((r) => r.rect.x + r.rect.width));
+              const ry0 = Math.min(...row.map((r) => r.rect.y));
+              const ry1 = Math.max(...row.map((r) => r.rect.y + r.rect.height));
+              return { txt, rx1, ry0, ry1 };
+            });
+
+            let joinedText = '';
+            for (let rIdx = 0; rIdx < rowInfos.length; rIdx++) {
+              const cur = rowInfos[rIdx];
+              if (!cur.txt) continue;
+              if (rIdx === 0) {
+                joinedText = cur.txt;
+                continue;
+              }
+              const prev = rowInfos[rIdx - 1];
+              const gapY = cur.ry0 - prev.ry1;
+              const isBulletNext = listMarkerRe.test(cur.txt);
+              const prevLineReachedMargin =
+                blockW > first.fontSize * 8 &&
+                prev.rx1 >= blockMaxRight - Math.max(first.fontSize * 5, blockW * 0.24);
+              const closeVertically = gapY <= Math.max(first.fontSize * 0.75, 9);
+              const prevEndsHardBreak = /[:;]$/.test(prev.txt);
+
+              if (prevLineReachedMargin && closeVertically && !isBulletNext && !prevEndsHardBreak) {
+                joinedText += ' ' + cur.txt;
+              } else {
+                joinedText += '\n' + cur.txt;
+              }
+            }
+            joinedText = joinedText.trim();
+            if (!joinedText) continue;
+            charCount += joinedText.replace(/\s+/g, '').length;
+
             let measuredLineHeight = 1.25;
             if (rows.length >= 2 && first.fontSize > 2) {
               const deltas: number[] = [];
@@ -793,7 +837,7 @@ export async function openPdfFile(
             const padRect: Rect = {
               x: Math.max(0, x0),
               y: Math.max(0, y0),
-              width: Math.min(widthPt - Math.max(0, x0), Math.max(6, x1 - x0) + 2),
+              width: Math.min(widthPt - Math.max(0, x0), blockW + 2),
               height: Math.min(heightPt - Math.max(0, y0), Math.max(6, y1 - y0) + 2),
             };
 
@@ -821,12 +865,30 @@ export async function openPdfFile(
               lineHeight: measuredLineHeight,
               backgroundMode: 'auto',
               backgroundColor: '#ffffff',
-              overflowPolicy: 'shrink',
+              overflowPolicy: 'grow-push',
               linesMeta: grp.map((l) => ({
                 text: l.text.trimEnd(),
                 rect: l.rect,
                 fontSize: l.fontSize,
               })),
+            });
+          }
+
+          // Add extracted PDF image blocks behind text blocks so both images and overlaid text stay selectable
+          for (const imgRect of extractedImages) {
+            blocks.push({
+              id: makeId('imgblk'),
+              type: 'image-patch',
+              origin: 'extracted',
+              rect: { ...imgRect },
+              originalRect: { ...imgRect },
+              zIndex: 0,
+              locked: false,
+              hidden: false,
+              needsRedaction: false,
+              modified: false,
+              fillHoleColor: '#ffffff',
+              opacity: 1,
             });
           }
         } finally {
@@ -1267,8 +1329,24 @@ export async function exportProjectToPdf(
         continue;
       }
 
-      if ((blk.type === 'image' || blk.type === 'image-patch') && blk.assetId) {
-        const img = await getEmbeddedAsset(blk.assetId);
+      if (blk.type === 'image' || blk.type === 'image-patch') {
+        let assetId = blk.assetId;
+        if (!assetId && blk.origin === 'extracted' && blk.originalRect) {
+          try {
+            const cropped = await cutPatchFromPage(
+              pm.sourceId,
+              pm.sourcePageIndex,
+              blk.originalRect,
+              3
+            );
+            project.assets[cropped.asset.id] = cropped.asset;
+            assetId = cropped.asset.id;
+          } catch {
+            continue;
+          }
+        }
+        if (!assetId) continue;
+        const img = await getEmbeddedAsset(assetId);
         if (!img) continue;
         const mapped = mapRectToPdf(blk.rect);
         pdfPage.drawImage(img, {

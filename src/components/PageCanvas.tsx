@@ -43,6 +43,7 @@ interface PageCanvasProps {
   onDeleteRedactionZone: (id: string) => void;
   onPickColor: (hex: string) => void;
   onUpdateLocks: (headerY: number | null, footerY: number | null) => void;
+  onEnsureImageAsset?: (blockId: string) => void;
 }
 
 type HandleDir = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -194,6 +195,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
   onDeleteRedactionZone,
   onPickColor,
   onUpdateLocks,
+  onEnsureImageAsset,
 }) => {
   const pageBoxRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
@@ -463,6 +465,17 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           hitBarrier = pushed.hitBarrier;
         }
 
+        const freshById = new Map(page.blocks.map((b) => [b.id, b]));
+        nextBlocks = nextBlocks.map((b) => {
+          if (b.type === 'image-patch' && !b.assetId) {
+            const fresh = freshById.get(b.id);
+            if (fresh?.assetId) {
+              return { ...b, assetId: fresh.assetId, fillHoleColor: fresh.fillHoleColor ?? b.fillHoleColor };
+            }
+          }
+          return b;
+        });
+
         latestBlocksRef.current = nextBlocks;
         onUpdateBlocks(
           nextBlocks,
@@ -502,19 +515,38 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           height = 10;
         }
 
-        const nextRect = clampRect({ x, y, width, height }, page.widthPt, page.heightPt);
+        let nextRect = clampRect({ x, y, width, height }, page.widthPt, page.heightPt);
+        // Word-like tight reflow: when resizing a text block, preserve exact fontSize and snap height snugly to wrapped lines
+        if (anchorOrig.type === 'text') {
+          const draftForFit: Block = {
+            ...anchorOrig,
+            rect: nextRect,
+            overflowPolicy: 'grow-push',
+          };
+          const fit = measureTextBlockFit(draftForFit);
+          const tightH = Math.max(12, Math.ceil(fit.neededHeight + 2));
+          const isSideOnly = h === 'e' || h === 'w';
+          const fittedH = isSideOnly ? tightH : Math.max(nextRect.height, tightH);
+          const maxH = Math.max(12, page.heightPt - nextRect.y);
+          nextRect = {
+            ...nextRect,
+            height: Math.min(maxH, fittedH),
+          };
+        }
+
         let nextBlocks = dragState.initialBlocks.map((b) => {
           if (b.id !== dragState.anchorId) return b;
           return {
             ...b,
             rect: nextRect,
+            overflowPolicy: b.type === 'text' ? ('grow-push' as const) : b.overflowPolicy,
             modified: true,
             needsRedaction: b.origin === 'extracted' ? true : b.needsRedaction,
           };
         });
 
         let hitBarrier = false;
-        if (moveMode !== 'only' && (h.includes('s') || h.includes('n'))) {
+        if (moveMode !== 'only' && (h.includes('s') || h.includes('n') || anchorOrig.type === 'text')) {
           const pushed = applyVerticalPush(
             nextBlocks,
             dragState.anchorId,
@@ -535,6 +567,16 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
           text: `${Math.round(nextRect.width)} × ${Math.round(nextRect.height)} pt`,
         });
         hasMovedRef.current = true;
+        const freshById = new Map(page.blocks.map((b) => [b.id, b]));
+        nextBlocks = nextBlocks.map((b) => {
+          if (b.type === 'image-patch' && !b.assetId) {
+            const fresh = freshById.get(b.id);
+            if (fresh?.assetId) {
+              return { ...b, assetId: fresh.assetId, fillHoleColor: fresh.fillHoleColor ?? b.fillHoleColor };
+            }
+          }
+          return b;
+        });
         latestBlocksRef.current = nextBlocks;
         onUpdateBlocks(
           nextBlocks,
@@ -586,7 +628,21 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
         }
       } else if (dragState.kind === 'move' || dragState.kind === 'resize') {
         if (hasMovedRef.current) {
-          onUpdateBlocks(latestBlocksRef.current, true, null);
+          const freshById = new Map(page.blocks.map((b) => [b.id, b]));
+          const merged = latestBlocksRef.current.map((b) => {
+            if (b.type === 'image-patch' && !b.assetId) {
+              const fresh = freshById.get(b.id);
+              if (fresh?.assetId) {
+                return {
+                  ...b,
+                  assetId: fresh.assetId,
+                  fillHoleColor: fresh.fillHoleColor ?? b.fillHoleColor,
+                };
+              }
+            }
+            return b;
+          });
+          onUpdateBlocks(merged, true, null);
         }
       }
 
@@ -686,6 +742,16 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
 
     if (block.locked) return;
 
+    // Lazily crop extracted PDF image blocks when the user interacts with them
+    if (
+      block.type === 'image-patch' &&
+      block.origin === 'extracted' &&
+      !block.assetId &&
+      onEnsureImageAsset
+    ) {
+      onEnsureImageAsset(block.id);
+    }
+
     hasMovedRef.current = false;
     setDragState({
       kind: 'move',
@@ -705,6 +771,14 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
     e.stopPropagation();
     e.preventDefault();
     if (block.locked) return;
+    if (
+      block.type === 'image-patch' &&
+      block.origin === 'extracted' &&
+      !block.assetId &&
+      onEnsureImageAsset
+    ) {
+      onEnsureImageAsset(block.id);
+    }
     const pt = clientToPt(e.clientX, e.clientY);
     hasMovedRef.current = false;
     setDragState({

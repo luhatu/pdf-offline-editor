@@ -30,6 +30,9 @@ import type {
   PageModel,
   TextAlign,
 } from '../types/pdf';
+import { measureTextBlockFit } from '../lib/layoutMath';
+
+const WORD_FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
 
 interface InspectorPanelProps {
   page: PageModel;
@@ -101,7 +104,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             ? single?.type === 'text'
               ? 'Khối văn bản'
               : single?.type === 'image-patch'
-              ? 'Mảnh ảnh cắt'
+              ? single.origin === 'extracted'
+                ? 'Khối hình (từ PDF)'
+                : 'Mảnh ảnh cắt'
               : single?.type === 'image'
               ? 'Ảnh / Chữ ký'
               : 'Khung hình'
@@ -296,8 +301,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-3 gap-2">
-                  <label className="col-span-2 block">
+                <div className="space-y-2.5">
+                  <label className="block">
                     <span className="text-[10px] text-slate-500">Font tiếng Việt</span>
                     <select
                       value={single.fontFamily ?? 'noto-sans'}
@@ -315,24 +320,146 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       <option value="jetbrains-mono">JetBrains Mono</option>
                     </select>
                   </label>
-                  <label className="block">
-                    <span className="text-[10px] text-slate-500">Cỡ</span>
-                    <input
-                      type="number"
-                      min={5}
-                      max={96}
-                      step={0.5}
-                      value={single.fontSize ?? 11}
-                      onChange={(e) =>
-                        onUpdateBlock(
-                          single.id,
-                          { fontSize: Math.max(5, parseFloat(e.target.value) || 11), modified: true },
-                          true
-                        )
-                      }
-                      className="mt-0.5 w-full rounded border border-slate-200 px-2 py-1 font-mono text-xs tabular-nums focus:border-blue-600 focus:outline-none"
-                    />
-                  </label>
+
+                  {/* Word-style Font Size Control: A- | editable size + preset dropdown | A+ */}
+                  <div>
+                    <span className="text-[10px] text-slate-500">Cỡ chữ (như Word)</span>
+                    <div className="mt-0.5 flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cur = single.fontSize ?? 11;
+                          const prevPreset = [...WORD_FONT_SIZES].reverse().find((s) => s < cur - 0.1);
+                          const nextSize = prevPreset ?? Math.max(5, Math.round((cur - 1) * 2) / 2);
+                          const draft: Block = {
+                            ...single,
+                            fontSize: nextSize,
+                            modified: true,
+                            needsRedaction: single.origin === 'extracted' ? true : single.needsRedaction,
+                          };
+                          const patch: Partial<Block> = {
+                            fontSize: nextSize,
+                            modified: true,
+                            needsRedaction: draft.needsRedaction,
+                          };
+                          if ((single.overflowPolicy ?? 'grow-push') === 'grow-push') {
+                            const fit = measureTextBlockFit(draft);
+                            patch.rect = {
+                              ...single.rect,
+                              height: Math.min(page.heightPt - single.rect.y, Math.max(12, Math.ceil(fit.neededHeight + 2))),
+                            };
+                          }
+                          onUpdateBlock(single.id, patch, true);
+                        }}
+                        className="flex h-7 w-8 shrink-0 items-center justify-center rounded border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        title="Giảm cỡ chữ"
+                      >
+                        A−
+                      </button>
+
+                      <div className="relative flex flex-1 items-center rounded border border-slate-200 bg-white focus-within:border-blue-600">
+                        <input
+                          type="number"
+                          min={5}
+                          max={96}
+                          step={0.5}
+                          value={single.fontSize ?? 11}
+                          onChange={(e) => {
+                            const nextSize = Math.max(5, Math.min(96, parseFloat(e.target.value) || 11));
+                            const draft: Block = {
+                              ...single,
+                              fontSize: nextSize,
+                              modified: true,
+                              needsRedaction: single.origin === 'extracted' ? true : single.needsRedaction,
+                            };
+                            const patch: Partial<Block> = {
+                              fontSize: nextSize,
+                              modified: true,
+                              needsRedaction: draft.needsRedaction,
+                            };
+                            if ((single.overflowPolicy ?? 'grow-push') === 'grow-push') {
+                              const fit = measureTextBlockFit(draft);
+                              patch.rect = {
+                                ...single.rect,
+                                height: Math.min(page.heightPt - single.rect.y, Math.max(12, Math.ceil(fit.neededHeight + 2))),
+                              };
+                            }
+                            onUpdateBlock(single.id, patch, true);
+                          }}
+                          className="h-7 w-full min-w-0 bg-transparent px-2 text-center font-mono text-xs text-slate-900 tabular-nums focus:outline-none"
+                          aria-label="Nhập cỡ chữ"
+                        />
+                        <select
+                          aria-label="Chọn cỡ chữ có sẵn"
+                          value={WORD_FONT_SIZES.includes(single.fontSize ?? 11) ? String(single.fontSize ?? 11) : ''}
+                          onChange={(e) => {
+                            if (!e.target.value) return;
+                            const nextSize = parseFloat(e.target.value);
+                            const draft: Block = {
+                              ...single,
+                              fontSize: nextSize,
+                              modified: true,
+                              needsRedaction: single.origin === 'extracted' ? true : single.needsRedaction,
+                            };
+                            const patch: Partial<Block> = {
+                              fontSize: nextSize,
+                              modified: true,
+                              needsRedaction: draft.needsRedaction,
+                            };
+                            if ((single.overflowPolicy ?? 'grow-push') === 'grow-push') {
+                              const fit = measureTextBlockFit(draft);
+                              patch.rect = {
+                                ...single.rect,
+                                height: Math.min(page.heightPt - single.rect.y, Math.max(12, Math.ceil(fit.neededHeight + 2))),
+                              };
+                            }
+                            onUpdateBlock(single.id, patch, true);
+                          }}
+                          className="h-7 w-6 shrink-0 appearance-auto border-l border-slate-100 bg-slate-50/70 text-[10px] text-slate-600 focus:outline-none cursor-pointer"
+                          title="Chọn cỡ chữ nhanh"
+                        >
+                          <option value="">▾</option>
+                          {WORD_FONT_SIZES.map((sz) => (
+                            <option key={sz} value={String(sz)}>
+                              {sz}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cur = single.fontSize ?? 11;
+                          const nextPreset = WORD_FONT_SIZES.find((s) => s > cur + 0.1);
+                          const nextSize = nextPreset ?? Math.min(96, Math.round((cur + 1) * 2) / 2);
+                          const draft: Block = {
+                            ...single,
+                            fontSize: nextSize,
+                            modified: true,
+                            needsRedaction: single.origin === 'extracted' ? true : single.needsRedaction,
+                          };
+                          const patch: Partial<Block> = {
+                            fontSize: nextSize,
+                            modified: true,
+                            needsRedaction: draft.needsRedaction,
+                          };
+                          if ((single.overflowPolicy ?? 'grow-push') === 'grow-push') {
+                            const fit = measureTextBlockFit(draft);
+                            patch.rect = {
+                              ...single.rect,
+                              height: Math.min(page.heightPt - single.rect.y, Math.max(12, Math.ceil(fit.neededHeight + 2))),
+                            };
+                          }
+                          onUpdateBlock(single.id, patch, true);
+                        }}
+                        className="flex h-7 w-8 shrink-0 items-center justify-center rounded border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        title="Tăng cỡ chữ"
+                      >
+                        A+
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between gap-2">
@@ -401,12 +528,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </div>
 
                 <div>
-                  <span className="text-[10px] text-slate-500">Khi chữ tràn khung</span>
+                  <span className="text-[10px] text-slate-500">Khi co dãn / tràn khung</span>
                   <div className="mt-1 grid grid-cols-3 gap-1 rounded bg-slate-100 p-0.5">
                     {(
                       [
+                        { id: 'grow-push', label: 'Tự xuống dòng' },
                         { id: 'shrink', label: 'Thu cỡ' },
-                        { id: 'grow-push', label: 'Giãn khung' },
                         { id: 'warn', label: 'Báo đỏ' },
                       ] as Array<{ id: OverflowPolicy; label: string }>
                     ).map((p) => (
@@ -416,8 +543,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         onClick={() =>
                           onUpdateBlock(single.id, { overflowPolicy: p.id }, true)
                         }
-                        className={`rounded px-1 py-1 text-[11px] font-medium cursor-pointer ${
-                          (single.overflowPolicy ?? 'shrink') === p.id
+                        className={`rounded px-1 py-1 text-[10px] font-medium whitespace-nowrap cursor-pointer ${
+                          (single.overflowPolicy ?? 'grow-push') === p.id
                             ? 'bg-white text-blue-700 shadow-xs'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
