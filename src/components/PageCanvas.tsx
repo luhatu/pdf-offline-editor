@@ -1116,8 +1116,8 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
       onPointerDown={() => {
         if (!isActivePage && onActivatePage) onActivatePage();
       }}
-      className={`relative mx-auto bg-white shadow-[0_1px_3px_rgba(15,23,42,0.12),0_12px_32px_rgba(15,23,42,0.08)] ${
-        isActivePage ? 'ring-1 ring-blue-500/25' : ''
+      className={`relative mx-auto bg-white shadow-[0_1px_3px_rgba(17,24,39,0.08),0_8px_24px_rgba(17,24,39,0.06)] ${
+        isActivePage ? 'ring-1 ring-[#2563EB]/20' : ''
       }`}
       style={{
         width: widthPx,
@@ -1250,6 +1250,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
               return (
                 <div
                   key={blk.id}
+                  data-block-id={blk.id}
                   onPointerDown={(e) => handleBlockPointerDown(e, blk)}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
@@ -1425,7 +1426,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
                       <div
                         key={hd.dir}
                         onPointerDown={(e) => handleHandlePointerDown(e, blk, hd.dir)}
-                        className={`absolute z-50 flex h-3 w-3 items-center justify-center rounded-[2px] border-[1.5px] border-blue-700 bg-white shadow-xs touch-none before:absolute before:-inset-2.5 before:content-[''] ${hd.className}`}
+                        className={`absolute z-50 flex h-[10px] w-[10px] items-center justify-center rounded-full border-[1.5px] border-[#2563EB] bg-white shadow-[0_1px_3px_rgba(17,24,39,0.2)] touch-none before:absolute before:-inset-3.5 before:content-[''] ${hd.className}`}
                         title="Kéo để thay đổi kích thước"
                       />
                     ))}
@@ -1620,7 +1621,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
                               regionCurrentRect: regionSelection.rect,
                             });
                           }}
-                          className={`absolute z-50 flex h-2.5 w-2.5 items-center justify-center rounded-[2px] border-[1.5px] border-blue-700 bg-white shadow-xs touch-none before:absolute before:-inset-2.5 before:content-[''] ${hd.className}`}
+                          className={`absolute z-50 flex h-[10px] w-[10px] items-center justify-center rounded-full border-[1.5px] border-[#2563EB] bg-white shadow-[0_1px_3px_rgba(17,24,39,0.2)] touch-none before:absolute before:-inset-3.5 before:content-[''] ${hd.className}`}
                           title="Kéo để chỉnh lại khung chọn"
                         />
                       ))}
@@ -1631,7 +1632,7 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
                     <div
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => e.stopPropagation()}
-                      className="absolute z-50 flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white/95 p-1 shadow-[0_6px_20px_rgba(15,23,42,0.16)] backdrop-blur-xs"
+                      className="absolute z-50 flex items-center gap-0.5 rounded-[10px] bg-white/95 p-1 shadow-[0_6px_20px_rgba(17,24,39,0.14)] backdrop-blur-xs anim-scale-in"
                       style={{ left: barLeft, top: barTop }}
                     >
                       <button
@@ -1640,38 +1641,38 @@ export const PageCanvas: React.FC<PageCanvasProps> = ({
                           const captured = capturePatchFromTiles(regionSelection.rect);
                           if (captured) onCopyRegion?.(regionSelection, captured.asset);
                         }}
-                        className="flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
+                        className="flex min-h-[36px] lg:min-h-[30px] items-center gap-1 rounded-[6px] px-2.5 text-[12px] font-medium text-[#111827] hover:bg-[#F4F5F7] whitespace-nowrap cursor-pointer"
                         title="Sao chép vùng này thành mảnh ảnh mới (Ctrl+C)"
                       >
-                        <Copy className="h-3 w-3" />
+                        <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
                         <span>Chép</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => onReplaceRegionWithText?.(regionSelection)}
-                        className="flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-blue-700 hover:bg-blue-50 whitespace-nowrap cursor-pointer"
+                        className="flex min-h-[36px] lg:min-h-[30px] items-center gap-1 rounded-[6px] px-2.5 text-[12px] font-medium text-[#2563EB] hover:bg-[#EFF6FF] whitespace-nowrap cursor-pointer"
                         title="Xóa vùng này và gõ chữ tiếng Việt đè lên ngay"
                       >
-                        <Type className="h-3 w-3" />
+                        <Type className="h-3.5 w-3.5" strokeWidth={1.75} />
                         <span>Đè chữ</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => onCutRegion?.(regionSelection)}
-                        className="flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-50 whitespace-nowrap cursor-pointer"
+                        className="flex min-h-[36px] lg:min-h-[30px] items-center gap-1 rounded-[6px] px-2.5 text-[12px] font-medium text-[#DC2626] hover:bg-red-50 whitespace-nowrap cursor-pointer"
                         title="Cắt / xóa sạch vùng này (Delete)"
                       >
-                        <Scissors className="h-3 w-3" />
+                        <Scissors className="h-3.5 w-3.5" strokeWidth={1.75} />
                         <span>Cắt</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => onChangeRegionSelection?.(null)}
-                        className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                        className="flex min-h-[36px] min-w-[36px] lg:min-h-[30px] lg:min-w-[30px] items-center justify-center rounded-[6px] text-[#4B5563] hover:bg-[#F4F5F7] hover:text-[#111827] cursor-pointer"
                         title="Bỏ chọn (Esc)"
                         aria-label="Bỏ chọn vùng"
                       >
-                        <X className="h-3 w-3" />
+                        <X className="h-3.5 w-3.5" strokeWidth={1.75} />
                       </button>
                     </div>
                   )}

@@ -144,22 +144,31 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-3 sm:p-4">
-      <div className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
-        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-3.5">
-          <h3 className="text-sm font-semibold text-slate-900">Chữ ký & con dấu offline</h3>
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/30 p-0 sm:p-4 anim-fade-in"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[92dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-[16px] sm:rounded-[16px] bg-white shadow-[0_16px_48px_rgba(17,24,39,0.2)] pb-[env(safe-area-inset-bottom)] sm:pb-0 anim-slide-up sm:anim-scale-in"
+      >
+        <div className="flex shrink-0 items-center justify-between px-5 py-3.5 border-b border-black/[0.06]">
+          <h3 className="text-[15px] lg:text-[14px] font-semibold text-[#111827]">
+            Chữ ký & con dấu offline
+          </h3>
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+            className="flex min-h-[44px] min-w-[44px] lg:min-h-[32px] lg:min-w-[32px] items-center justify-center rounded-[8px] text-[#4B5563] hover:bg-[#F4F5F7] hover:text-[#111827] transition-colors cursor-pointer"
             aria-label="Đóng"
+            title="Đóng"
           >
-            <X className="h-4 w-4" />
+            <X className="h-[22px] w-[22px] lg:h-[18px] lg:w-[18px]" strokeWidth={1.75} />
           </button>
         </div>
 
-        <div className="shrink-0 px-4 sm:px-5 pt-3">
-          <div className="grid grid-cols-3 gap-1 rounded-md bg-slate-100 p-1">
+        <div className="shrink-0 px-5 pt-4">
+          <div className="grid grid-cols-3 gap-1 rounded-[8px] bg-[#F4F5F7] p-1">
             {(
               [
                 { id: 'draw', label: 'Vẽ tay', short: 'Vẽ tay', icon: PenTool },
@@ -171,11 +180,13 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`flex items-center justify-center gap-1 sm:gap-1.5 rounded px-1.5 sm:px-2 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer ${
-                  tab === t.id ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                className={`flex min-h-[40px] lg:min-h-[34px] items-center justify-center gap-1.5 rounded-[6px] px-2 text-[13px] lg:text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  tab === t.id
+                    ? 'bg-white text-[#2563EB] shadow-[0_1px_2px_rgba(17,24,39,0.08)]'
+                    : 'text-[#4B5563] hover:text-[#111827]'
                 }`}
               >
-                <t.icon className="h-3.5 w-3.5 shrink-0" />
+                <t.icon className="h-4 w-4 shrink-0" strokeWidth={1.75} />
                 <span className="hidden sm:inline">{t.label}</span>
                 <span className="sm:hidden">{t.short}</span>
               </button>
@@ -183,19 +194,19 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
           </div>
         </div>
 
-        <div className="thin-scroll flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+        <div className="thin-scroll flex-1 overflow-y-auto p-5 space-y-4">
           {tab === 'draw' && (
             <>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="text-slate-600">Màu mực:</span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[12px] text-[#4B5563]">Mực:</span>
                   <button
                     type="button"
                     onClick={() => setInkColor('blue')}
-                    className={`rounded border px-2 py-1 text-xs cursor-pointer ${
+                    className={`min-h-[36px] lg:min-h-[30px] rounded-[8px] px-2.5 text-[13px] lg:text-[12px] font-medium transition-colors cursor-pointer ${
                       inkColor === 'blue'
-                        ? 'border-blue-700 bg-blue-50 text-blue-800 font-medium'
-                        : 'border-slate-200 text-slate-600'
+                        ? 'bg-[#EFF6FF] text-[#2563EB]'
+                        : 'bg-[#F4F5F7] text-[#4B5563] hover:text-[#111827]'
                     }`}
                   >
                     Xanh bút bi
@@ -203,10 +214,10 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setInkColor('black')}
-                    className={`rounded border px-2 py-1 text-xs cursor-pointer ${
+                    className={`min-h-[36px] lg:min-h-[30px] rounded-[8px] px-2.5 text-[13px] lg:text-[12px] font-medium transition-colors cursor-pointer ${
                       inkColor === 'black'
-                        ? 'border-slate-900 bg-slate-100 text-slate-900 font-medium'
-                        : 'border-slate-200 text-slate-600'
+                        ? 'bg-[#111827] text-white'
+                        : 'bg-[#F4F5F7] text-[#4B5563] hover:text-[#111827]'
                     }`}
                   >
                     Đen
@@ -215,13 +226,13 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                 <button
                   type="button"
                   onClick={clearDraw}
-                  className="text-xs text-slate-500 underline hover:text-slate-900 cursor-pointer"
+                  className="min-h-[36px] lg:min-h-0 px-2 text-[13px] lg:text-[12px] font-medium text-[#4B5563] underline hover:text-[#111827] cursor-pointer"
                 >
-                  Xóa nét vẽ
+                  Xóa nét
                 </button>
               </div>
 
-              <div className="overflow-hidden rounded-md border border-slate-300 bg-[repeating-conic-gradient(#f8fafc_0%_25%,#f1f5f9_0%_50%)_50%_/_16px_16px]">
+              <div className="overflow-hidden rounded-[10px] ring-1 ring-black/10 bg-[repeating-conic-gradient(#F9FAFB_0%_25%,#F3F4F6_0%_50%)_50%_/_16px_16px]">
                 <canvas
                   ref={drawCanvasRef}
                   width={468}
@@ -239,21 +250,21 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                 placeholder="Tên gợi nhớ (ví dụ: Chữ ký chính)"
                 value={sigName}
                 onChange={(e) => setSigName(e.target.value)}
-                className="w-full rounded-md border border-slate-200 px-3 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
+                className="h-[44px] lg:h-[36px] w-full rounded-[8px] bg-[#F4F5F7] px-3 text-[16px] lg:text-[13px] text-[#111827] placeholder-[#4B5563] border border-transparent focus:border-[#2563EB] focus:bg-white focus:outline-none"
               />
 
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => handleSaveDrawn(false)}
-                  className="rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  className="min-h-[44px] lg:min-h-[38px] rounded-[8px] bg-[#F4F5F7] px-3.5 text-[14px] lg:text-[13px] font-medium text-[#111827] hover:bg-[#E5E7EB] transition-colors cursor-pointer"
                 >
                   Lưu vào máy
                 </button>
                 <button
                   type="button"
                   onClick={() => handleSaveDrawn(true)}
-                  className="rounded-md bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 cursor-pointer"
+                  className="min-h-[44px] lg:min-h-[38px] rounded-[8px] bg-[#2563EB] px-4 text-[14px] lg:text-[13px] font-medium text-white hover:bg-blue-700 transition-colors cursor-pointer"
                 >
                   Lưu & chèn vào trang
                 </button>
@@ -274,19 +285,19 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex w-full flex-col items-center justify-center rounded-md border border-dashed border-slate-300 bg-slate-50 py-10 text-center hover:border-blue-500 cursor-pointer"
+                  className="flex w-full flex-col items-center justify-center rounded-[12px] border border-dashed border-black/20 bg-[#F4F5F7]/60 py-10 px-4 text-center hover:border-[#2563EB] hover:bg-[#EFF6FF]/40 transition-colors cursor-pointer"
                 >
-                  <Upload className="h-6 w-6 text-slate-400" />
-                  <span className="mt-2 text-xs font-medium text-slate-700">
+                  <Upload className="h-6 w-6 text-[#4B5563]" strokeWidth={1.75} />
+                  <span className="mt-2.5 text-[14px] lg:text-[13px] font-medium text-[#111827]">
                     Chọn ảnh chữ ký chụp từ giấy
                   </span>
-                  <span className="mt-1 text-[11px] text-slate-500">
+                  <span className="mt-1 text-[12px] text-[#4B5563]">
                     Tự động lọc bỏ nền giấy trắng/xám thành nền trong suốt
                   </span>
                 </button>
               ) : (
                 <>
-                  <div className="flex h-44 items-center justify-center overflow-hidden rounded-md border border-slate-200 bg-[repeating-conic-gradient(#f8fafc_0%_25%,#e2e8f0_0%_50%)_50%_/_16px_16px] p-3">
+                  <div className="flex h-44 items-center justify-center overflow-hidden rounded-[10px] ring-1 ring-black/10 bg-[repeating-conic-gradient(#F9FAFB_0%_25%,#E5E7EB_0%_50%)_50%_/_16px_16px] p-3">
                     <img
                       src={photoPreview.dataUrl}
                       alt="Chữ ký đã khử nền"
@@ -294,11 +305,11 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                       className="max-h-full max-w-full object-contain"
                     />
                   </div>
-                  <div className="space-y-2">
+                  <div className="space-y-3">
                     <label className="block">
-                      <div className="flex justify-between text-[11px] text-slate-600">
+                      <div className="flex justify-between text-[12px] text-[#4B5563]">
                         <span>Độ khử nền giấy</span>
-                        <span className="font-mono tabular-nums">{threshold}</span>
+                        <span className="font-mono tabular-nums text-[#111827]">{threshold}</span>
                       </div>
                       <input
                         type="range"
@@ -306,16 +317,18 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                         max={245}
                         value={threshold}
                         onChange={(e) => setThreshold(parseInt(e.target.value, 10))}
-                        className="mt-1 w-full accent-blue-700"
+                        className="mt-2 h-2 w-full accent-[#2563EB] cursor-pointer"
                       />
                     </label>
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => setInkColor('blue')}
-                          className={`rounded border px-2 py-1 text-xs cursor-pointer ${
-                            inkColor === 'blue' ? 'border-blue-700 bg-blue-50 text-blue-800' : 'border-slate-200'
+                          className={`min-h-[36px] lg:min-h-[30px] rounded-[8px] px-2.5 text-[13px] lg:text-[12px] font-medium cursor-pointer ${
+                            inkColor === 'blue'
+                              ? 'bg-[#EFF6FF] text-[#2563EB]'
+                              : 'bg-[#F4F5F7] text-[#4B5563]'
                           }`}
                         >
                           Mực xanh
@@ -323,8 +336,10 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                         <button
                           type="button"
                           onClick={() => setInkColor('black')}
-                          className={`rounded border px-2 py-1 text-xs cursor-pointer ${
-                            inkColor === 'black' ? 'border-slate-900 bg-slate-100' : 'border-slate-200'
+                          className={`min-h-[36px] lg:min-h-[30px] rounded-[8px] px-2.5 text-[13px] lg:text-[12px] font-medium cursor-pointer ${
+                            inkColor === 'black'
+                              ? 'bg-[#111827] text-white'
+                              : 'bg-[#F4F5F7] text-[#4B5563]'
                           }`}
                         >
                           Mực đen
@@ -333,7 +348,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
-                        className="text-xs text-slate-500 underline cursor-pointer"
+                        className="text-[13px] lg:text-[12px] font-medium text-[#4B5563] underline hover:text-[#111827] cursor-pointer"
                       >
                         Đổi ảnh khác
                       </button>
@@ -343,14 +358,14 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                     <button
                       type="button"
                       onClick={() => handleSavePhoto(false)}
-                      className="rounded-md border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      className="min-h-[44px] lg:min-h-[38px] rounded-[8px] bg-[#F4F5F7] px-3.5 text-[14px] lg:text-[13px] font-medium text-[#111827] hover:bg-[#E5E7EB] transition-colors cursor-pointer"
                     >
                       Lưu vào máy
                     </button>
                     <button
                       type="button"
                       onClick={() => handleSavePhoto(true)}
-                      className="rounded-md bg-blue-700 px-4 py-2 text-xs font-medium text-white hover:bg-blue-800 cursor-pointer"
+                      className="min-h-[44px] lg:min-h-[38px] rounded-[8px] bg-[#2563EB] px-4 text-[14px] lg:text-[13px] font-medium text-white hover:bg-blue-700 transition-colors cursor-pointer"
                     >
                       Lưu & chèn vào trang
                     </button>
@@ -363,7 +378,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
           {tab === 'saved' && (
             <>
               {saved.length === 0 ? (
-                <p className="py-8 text-center text-xs text-slate-500">
+                <p className="py-8 text-center text-[13px] text-[#4B5563]">
                   Chưa có chữ ký nào được lưu trên trình duyệt này. Dữ liệu lưu cục bộ qua
                   IndexedDB, không gửi đi đâu.
                 </p>
@@ -372,7 +387,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                   {saved.map((item) => (
                     <div
                       key={item.id}
-                      className="group rounded-md border border-slate-200 p-2 hover:border-blue-500"
+                      className="group rounded-[10px] bg-[#F4F5F7]/70 p-2 hover:bg-[#EFF6FF] transition-colors"
                     >
                       <button
                         type="button"
@@ -380,7 +395,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                           onInsertSignature(item);
                           onClose();
                         }}
-                        className="flex h-20 w-full items-center justify-center rounded bg-[repeating-conic-gradient(#f8fafc_0%_25%,#f1f5f9_0%_50%)_50%_/_12px_12px] p-1 cursor-pointer"
+                        className="flex h-20 w-full items-center justify-center rounded-[6px] bg-white p-1.5 shadow-[0_1px_2px_rgba(17,24,39,0.06)] cursor-pointer"
                       >
                         <img
                           src={item.dataUrl}
@@ -389,17 +404,18 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({
                           className="max-h-full max-w-full object-contain"
                         />
                       </button>
-                      <div className="mt-1.5 flex items-center justify-between gap-1">
-                        <span className="truncate text-[11px] font-medium text-slate-700">
+                      <div className="mt-1.5 flex items-center justify-between gap-1 px-0.5">
+                        <span className="truncate text-[12px] font-medium text-[#111827]">
                           {item.name}
                         </span>
                         <button
                           type="button"
                           onClick={() => handleDeleteSaved(item.id)}
-                          className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                          className="flex min-h-[32px] min-w-[32px] items-center justify-center rounded-[6px] text-[#4B5563] hover:bg-red-50 hover:text-[#DC2626] transition-colors cursor-pointer"
                           title="Xóa chữ ký"
+                          aria-label="Xóa chữ ký"
                         >
-                          <Trash2 className="h-3 w-3" />
+                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
                         </button>
                       </div>
                     </div>

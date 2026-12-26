@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Download,
   Eraser,
@@ -89,7 +90,7 @@ type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 const ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 const SIDEBAR_PREF_KEY = 'pdf_offline_editor_sidebar_open';
 
-const DESKTOP_TOOLS: Array<{
+const PRIMARY_TOOLS: Array<{
   id: ToolId;
   label: string;
   icon: React.ElementType;
@@ -99,7 +100,13 @@ const DESKTOP_TOOLS: Array<{
     id: 'select',
     label: 'Chọn',
     icon: MousePointer2,
-    title: 'Chọn khối hoặc khoanh vùng trên trang scan/ảnh: kéo để dời, Delete để cắt (V)',
+    title: 'Chọn khối hoặc khoanh vùng trên trang scan/ảnh (V)',
+  },
+  {
+    id: 'cut-image',
+    label: 'Vùng',
+    icon: Scissors,
+    title: 'Khoanh vùng trên ảnh/scan để dời, cắt, chép hoặc đè chữ (C)',
   },
   {
     id: 'text-add',
@@ -112,12 +119,6 @@ const DESKTOP_TOOLS: Array<{
     label: 'Xóa vùng',
     icon: Eraser,
     title: 'Khoanh nhanh để xóa sạch một vùng (R)',
-  },
-  {
-    id: 'rect-add',
-    label: 'Khung',
-    icon: Square,
-    title: 'Vẽ hình chữ nhật che nền hoặc khung viền',
   },
 ];
 
@@ -157,7 +158,7 @@ export default function App() {
   const [showSignModal, setShowSignModal] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
 
-  // Desktop left sidebar preference persisted in localStorage; mobile drawer always starts closed
+  // Desktop left sidebar preference persisted in localStorage; mobile drawers start closed
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(SIDEBAR_PREF_KEY) !== '0';
@@ -168,7 +169,11 @@ export default function App() {
   const [mobilePagesOpen, setMobilePagesOpen] = useState(false);
   const [desktopInspectorOpen, setDesktopInspectorOpen] = useState(true);
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
-  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+
+  // New unified menus
+  const [desktopInsertOpen, setDesktopInsertOpen] = useState(false);
+  const [mobileInsertOpen, setMobileInsertOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [loadingText, setLoadingText] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'warn' | 'ok' } | null>(null);
@@ -178,7 +183,7 @@ export default function App() {
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [dontSaveEncrypted, setDontSaveEncrypted] = useState(true);
 
-  // Auto-save & recent documents state (Stage 2)
+  // Auto-save & recent documents state
   const [recentDocs, setRecentDocs] = useState<RecentDocumentMeta[]>([]);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -199,14 +204,15 @@ export default function App() {
   const canvasScrollRef = useRef<HTMLElement | null>(null);
   const pageSlotRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const toastTimerRef = useRef<number | null>(null);
+  const desktopInsertRef = useRef<HTMLDivElement | null>(null);
 
   const isDesktop = () => typeof window !== 'undefined' && window.innerWidth >= 1024;
 
   const computeFitWidthZoom = useCallback(
     (pageWidthPt: number) => {
       const winW = typeof window !== 'undefined' ? window.innerWidth : 1024;
-      const sideLeft = winW >= 1024 && desktopSidebarOpen ? 224 : 0;
-      const sideRight = winW >= 1024 && desktopInspectorOpen ? 292 : 0;
+      const sideLeft = winW >= 1024 && desktopSidebarOpen ? 228 : 0;
+      const sideRight = winW >= 1024 && desktopInspectorOpen ? 300 : 0;
       const pad = winW >= 640 ? 48 : 24;
       const availW = Math.max(240, winW - sideLeft - sideRight - pad);
       const z = availW / Math.max(100, pageWidthPt);
@@ -225,6 +231,18 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 4000);
   }, []);
 
+  // Close desktop "Chèn ▾" dropdown when clicking outside
+  useEffect(() => {
+    if (!desktopInsertOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (desktopInsertRef.current && !desktopInsertRef.current.contains(e.target as Node)) {
+        setDesktopInsertOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [desktopInsertOpen]);
+
   const toggleSidebar = useCallback(() => {
     if (isDesktop()) {
       setDesktopSidebarOpen((prev) => {
@@ -239,7 +257,8 @@ export default function App() {
     } else {
       setMobilePagesOpen((v) => !v);
       setMobileInspectorOpen(false);
-      setMobileMoreOpen(false);
+      setMobileInsertOpen(false);
+      setMobileMenuOpen(false);
     }
   }, []);
 
@@ -249,11 +268,11 @@ export default function App() {
     } else {
       setMobileInspectorOpen((v) => !v);
       setMobilePagesOpen(false);
-      setMobileMoreOpen(false);
+      setMobileInsertOpen(false);
+      setMobileMenuOpen(false);
     }
   }, []);
 
-  // Re-fit width when panels toggle while zoomMode === 'fit'
   const activePageIndex = useMemo(() => {
     if (!project || project.pages.length === 0) return 0;
     const idx = project.pages.findIndex((p) => p.id === activePageId);
@@ -277,6 +296,26 @@ export default function App() {
       setDesktopInspectorOpen(true);
     }
   }, [selectedBlockIds]);
+
+  // On iPhone, when bottom sheet opens while editing a block, scroll it above the sheet so it isn't covered
+  useEffect(() => {
+    if (!mobileInspectorOpen || selectedBlockIds.length === 0 || isDesktop()) return;
+    const scroller = canvasScrollRef.current;
+    if (!scroller) return;
+    const blockId = selectedBlockIds[0];
+    const timer = window.setTimeout(() => {
+      const el = scroller.querySelector(`[data-block-id="${CSS.escape(blockId)}"]`) as HTMLElement | null;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const visibleBottom = window.innerHeight * 0.44;
+      const visibleTop = 64;
+      if (rect.bottom > visibleBottom || rect.top < visibleTop) {
+        const delta = rect.top - (visibleTop + (visibleBottom - visibleTop) * 0.25);
+        scroller.scrollBy({ top: delta, behavior: 'smooth' });
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [mobileInspectorOpen, selectedBlockIds]);
 
   // Restore saved project from IndexedDB on initial load
   const applyRestoredRecord = useCallback(
@@ -319,7 +358,6 @@ export default function App() {
         }
         return;
       }
-      // Register bytes & check if any source needs a password (passwords are NEVER persisted)
       let encryptedSource: SavedDocumentRecord['sources'][number] | null = null;
       for (const s of rec.sources) {
         registerSourceBytes(s.info.id, s.bytes);
@@ -558,11 +596,12 @@ export default function App() {
         setActiveTool('select');
         setMatchStyleSourceMode(false);
         setRegionSelection(null);
-        setMobileMoreOpen(false);
+        setDesktopInsertOpen(false);
+        setMobileInsertOpen(false);
+        setMobileMenuOpen(false);
         return;
       }
 
-      // Copy / Paste selected blocks
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
         if (selectedBlockIds.length > 0) {
           const toCopy = activePage.blocks.filter(
@@ -613,7 +652,6 @@ export default function App() {
       if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey) setActiveTool('redact-box');
       if (e.key.toLowerCase() === 'i' && !e.ctrlKey && !e.metaKey) setActiveTool('eyedropper');
 
-      // Interactive region selection shortcuts: Delete cuts region, Arrows nudge region box
       if (regionSelection && regionSelection.pageId === activePage.id) {
         if (e.key === 'Delete' || e.key === 'Backspace') {
           e.preventDefault();
@@ -874,7 +912,8 @@ export default function App() {
         }
         setMobilePagesOpen(false);
         setMobileInspectorOpen(false);
-        setMobileMoreOpen(false);
+        setMobileInsertOpen(false);
+        setMobileMenuOpen(false);
         setSelectedBlockIds([]);
         setRegionSelection(null);
         setAutoEditBlockId(null);
@@ -1713,6 +1752,49 @@ export default function App() {
       ? String(ZOOM_PRESETS.find((p) => Math.abs(p - zoom) < 0.01))
       : 'custom';
 
+  const saveStatusBadge = (compact = false) => {
+    if (!project) return null;
+    if (project.skipPersist) {
+      return (
+        <span
+          className="inline-flex items-center gap-1 rounded-[6px] bg-amber-50 px-1.5 py-0.5 text-[12px] font-medium text-amber-800 whitespace-nowrap shrink-0"
+          title="Tài liệu có mật khẩu — bạn đã chọn không lưu tự động trên máy"
+        >
+          <Lock className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+          <span>{compact ? 'K.lưu' : 'Không tự lưu'}</span>
+        </span>
+      );
+    }
+    if (saveStatus === 'saving') {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-[6px] bg-[#F4F5F7] px-1.5 py-0.5 text-[12px] font-medium text-[#4B5563] whitespace-nowrap shrink-0">
+          <Loader2 className="h-3 w-3 shrink-0 animate-spin" strokeWidth={1.75} />
+          <span>Đang lưu</span>
+        </span>
+      );
+    }
+    if (saveStatus === 'saved') {
+      return (
+        <span className="inline-flex items-center gap-1 rounded-[6px] bg-emerald-50 px-1.5 py-0.5 text-[12px] font-medium text-emerald-700 whitespace-nowrap shrink-0">
+          <CheckCircle2 className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+          <span>Đã lưu</span>
+        </span>
+      );
+    }
+    if (saveStatus === 'error') {
+      return (
+        <span
+          className="inline-flex items-center gap-1 rounded-[6px] bg-red-50 px-1.5 py-0.5 text-[12px] font-medium text-[#DC2626] whitespace-nowrap shrink-0"
+          title={saveError ?? 'Không thể lưu tự động'}
+        >
+          <AlertCircle className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+          <span>Lưu lỗi</span>
+        </span>
+      );
+    }
+    return null;
+  };
+
   const inspectorProps = activePage
     ? {
         page: activePage,
@@ -1834,7 +1916,7 @@ export default function App() {
 
   return (
     <div
-      className="flex h-[100dvh] w-full max-w-full flex-col overflow-hidden bg-[#eef0f3] text-slate-900"
+      className="flex h-[100dvh] w-full max-w-full flex-col overflow-hidden bg-[#F4F5F7] text-[#111827]"
       onDragOver={(e) => {
         e.preventDefault();
         setIsDraggingFile(true);
@@ -1865,205 +1947,213 @@ export default function App() {
         className="hidden"
       />
 
-      {/* Top Navigation Header */}
-      <header className="flex h-12 sm:h-13 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-2.5 sm:px-4 min-w-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="flex items-center gap-1.5 sm:gap-2 text-[13px] sm:text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap min-w-0">
+      {/* ====== START SCREEN HEADER (when no PDF loaded) ====== */}
+      {!project && (
+        <header className="flex shrink-0 items-center justify-between gap-3 bg-white border-b border-black/[0.06] px-4 pt-[calc(env(safe-area-inset-top)+10px)] pb-2.5 lg:py-3">
+          <div className="flex items-center gap-2 min-w-0">
             <img
               src="./icon.svg"
               alt="PDF Offline Editor"
-              className="h-6 w-6 shrink-0 rounded-[5px]"
+              className="h-6 w-6 shrink-0 rounded-[6px]"
               referrerPolicy="no-referrer"
             />
-            <span className="truncate">PDF Offline Editor</span>
-          </span>
-          {project && (
-            <>
-              <span className="hidden md:inline text-slate-300" aria-hidden="true">/</span>
-              <span
-                className="hidden md:inline max-w-[200px] lg:max-w-[260px] truncate text-xs text-slate-600"
-                title={project.title}
-              >
-                {project.title}
-              </span>
-              {project.skipPersist ? (
-                <span
-                  className="hidden sm:inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 whitespace-nowrap shrink-0"
-                  title="Tài liệu có mật khẩu — bạn đã chọn không lưu tự động trên máy"
-                >
-                  <Lock className="h-3 w-3" />
-                  Không tự lưu
-                </span>
-              ) : saveStatus === 'saving' ? (
-                <span className="hidden sm:inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 whitespace-nowrap shrink-0">
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                  Đang lưu
-                </span>
-              ) : saveStatus === 'saved' ? (
-                <span className="hidden sm:inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 whitespace-nowrap shrink-0">
-                  <CheckCircle2 className="h-3 w-3" />
-                  Đã lưu
-                </span>
-              ) : saveStatus === 'error' ? (
-                <span
-                  className="inline-flex items-center gap-1 rounded bg-red-50 px-1.5 py-0.5 text-[11px] font-medium text-red-700 whitespace-nowrap shrink-0"
-                  title={saveError ?? 'Không thể lưu tự động'}
-                >
-                  <AlertCircle className="h-3 w-3" />
-                  Lưu lỗi
-                </span>
-              ) : null}
-            </>
-          )}
-        </div>
+            <span className="truncate text-[15px] lg:text-[14px] font-semibold tracking-tight text-[#111827]">
+              PDF Offline Editor
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton variant="desktop" />
+          </div>
+        </header>
+      )}
 
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* Keep only ONE primary "Mở PDF" button in the top bar when a document is open */}
-          {project && (
-            <>
-              <button
-                type="button"
-                onClick={() => openFileRef.current?.click()}
-                className="flex min-h-[36px] lg:min-h-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 sm:px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
-                title="Mở file PDF khác từ máy"
-              >
-                <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden sm:inline">Mở PDF</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowExportModal(true)}
-                className="flex min-h-[36px] lg:min-h-0 items-center gap-1.5 rounded-md bg-blue-700 px-2.5 sm:px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Download className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden sm:inline">Xuất PDF</span>
-                <span className="sm:hidden">Xuất</span>
-              </button>
-            </>
-          )}
-
-          <PWAInstallButton />
-        </div>
-      </header>
-
-      {/* Desktop Editor Toolbar (>= 1024px) */}
+      {/* ====== A. LAPTOP SINGLE UNIFIED TOP BAR (>= 1024px) ====== */}
       {project && activePage && (
-        <div className="hidden lg:flex h-11 w-full shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-2.5">
-          <div className="flex items-center gap-1 min-w-0">
+        <header className="hidden lg:flex h-[52px] w-full shrink-0 items-center justify-between gap-2 bg-white border-b border-black/[0.06] px-2.5 xl:px-3 whitespace-nowrap overflow-visible">
+          {/* LEFT: App name, Trang 1/2, filename + save status, Undo, Redo */}
+          <div className="flex items-center gap-1 min-w-0 shrink">
+            <div className="flex items-center gap-1.5 pr-1 shrink-0">
+              <img
+                src="./icon.svg"
+                alt="PDF Offline Editor"
+                className="h-5 w-5 shrink-0 rounded-[5px]"
+                referrerPolicy="no-referrer"
+              />
+              <span className="text-[12.5px] xl:text-[13px] font-semibold tracking-tight text-[#111827] whitespace-nowrap">
+                PDF Offline Editor
+              </span>
+            </div>
+
             <button
               type="button"
               onClick={toggleSidebar}
               aria-label={desktopSidebarOpen ? 'Ẩn danh sách trang' : 'Hiện danh sách trang'}
               title={desktopSidebarOpen ? 'Ẩn danh sách trang' : 'Hiện danh sách trang'}
-              className={`flex h-8 w-8 items-center justify-center rounded border transition-colors cursor-pointer ${
+              className={`flex h-[34px] xl:h-[36px] shrink-0 items-center gap-1 rounded-[8px] px-1.5 xl:px-2 text-[13px] font-medium transition-colors duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
                 desktopSidebarOpen
-                  ? 'border-blue-200 bg-blue-50 text-blue-700'
-                  : 'border-transparent text-slate-600 hover:bg-slate-100'
+                  ? 'bg-[#EFF6FF] text-[#2563EB]'
+                  : 'text-[#4B5563] hover:bg-[#F4F5F7] hover:text-[#111827]'
               }`}
             >
               {desktopSidebarOpen ? (
-                <PanelLeftClose className="h-4 w-4" />
+                <PanelLeftClose className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75} />
               ) : (
-                <PanelLeftOpen className="h-4 w-4" />
+                <PanelLeftOpen className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75} />
               )}
+              <span className="hidden xl:inline">Trang</span>
+              <span className="font-mono text-[12px] tabular-nums">
+                {activePageIndex + 1}/{project.pages.length}
+              </span>
             </button>
 
-            <button
-              type="button"
-              disabled={historyPast.length === 0}
-              onClick={handleUndo}
-              className="flex h-8 w-8 items-center justify-center rounded text-slate-600 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
-              title="Hoàn tác (Ctrl+Z)"
-              aria-label="Hoàn tác"
-            >
-              <Undo2 className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              disabled={historyFuture.length === 0}
-              onClick={handleRedo}
-              className="flex h-8 w-8 items-center justify-center rounded text-slate-600 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
-              title="Làm lại (Ctrl+Y)"
-              aria-label="Làm lại"
-            >
-              <Redo2 className="h-4 w-4" />
-            </button>
+            <div className="hidden 2xl:flex items-center gap-1.5 min-w-0 max-w-[160px]">
+              <span className="truncate text-[13px] text-[#4B5563]" title={project.title}>
+                {project.title}
+              </span>
+            </div>
+            {saveStatusBadge(false)}
 
-            <span className="mx-1.5 h-5 w-px bg-slate-200" aria-hidden="true" />
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                disabled={historyPast.length === 0}
+                onClick={handleUndo}
+                className="flex h-[32px] w-[32px] xl:h-[36px] xl:w-[36px] items-center justify-center rounded-[8px] text-[#4B5563] hover:bg-[#F4F5F7] hover:text-[#111827] disabled:opacity-30 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                title="Hoàn tác (Ctrl+Z)"
+                aria-label="Hoàn tác"
+              >
+                <Undo2 className="h-[18px] w-[18px]" strokeWidth={1.75} />
+              </button>
+              <button
+                type="button"
+                disabled={historyFuture.length === 0}
+                onClick={handleRedo}
+                className="flex h-[32px] w-[32px] xl:h-[36px] xl:w-[36px] items-center justify-center rounded-[8px] text-[#4B5563] hover:bg-[#F4F5F7] hover:text-[#111827] disabled:opacity-30 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+                title="Làm lại (Ctrl+Y)"
+                aria-label="Làm lại"
+              >
+                <Redo2 className="h-[18px] w-[18px]" strokeWidth={1.75} />
+              </button>
+            </div>
+          </div>
 
-            <div className="flex items-center gap-0.5 rounded-md bg-slate-100 p-0.5">
-              {DESKTOP_TOOLS.map((t) => (
+          {/* CENTER: Chọn, Vùng, Thêm chữ, Xóa vùng, Chèn ▾ */}
+          <div className="flex items-center gap-1 shrink-0 rounded-[10px] bg-[#F4F5F7] p-1">
+            {PRIMARY_TOOLS.map((t) => {
+              const active = activeTool === t.id;
+              return (
                 <button
                   key={t.id}
                   type="button"
                   onClick={() => {
                     setMatchStyleSourceMode(false);
                     setActiveTool(t.id);
+                    setDesktopInsertOpen(false);
                   }}
                   title={t.title}
-                  className={`flex items-center gap-1 rounded px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    activeTool === t.id
-                      ? 'bg-white text-blue-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                  aria-label={t.label}
+                  className={`flex h-[34px] items-center gap-1.5 rounded-[8px] px-2 xl:px-2.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                    active
+                      ? 'bg-[#EFF6FF] text-[#2563EB] shadow-[0_1px_2px_rgba(17,24,39,0.06)]'
+                      : 'text-[#4B5563] hover:bg-white/70 hover:text-[#111827]'
                   }`}
                 >
-                  <t.icon className="h-3.5 w-3.5" />
-                  <span>{t.label}</span>
+                  <t.icon className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75} />
+                  <span className="hidden xl:inline">{t.label}</span>
                 </button>
-              ))}
+              );
+            })}
+
+            <div className="relative" ref={desktopInsertRef}>
+              <button
+                type="button"
+                onClick={() => setDesktopInsertOpen((v) => !v)}
+                aria-expanded={desktopInsertOpen}
+                aria-haspopup="menu"
+                aria-label="Chèn"
+                title="Chèn ảnh, chữ ký hoặc khung hình"
+                className={`flex h-[34px] items-center gap-1 rounded-[8px] px-2 xl:px-2.5 text-[13px] font-medium transition-colors duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                  desktopInsertOpen || activeTool === 'rect-add'
+                    ? 'bg-[#EFF6FF] text-[#2563EB] shadow-[0_1px_2px_rgba(17,24,39,0.06)]'
+                    : 'text-[#4B5563] hover:bg-white/70 hover:text-[#111827]'
+                }`}
+              >
+                <Plus className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75} />
+                <span className="hidden xl:inline">Chèn</span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+              </button>
+
+              {desktopInsertOpen && (
+                <div
+                  role="menu"
+                  className="absolute left-1/2 -translate-x-1/2 top-[calc(100%+8px)] z-50 w-44 rounded-[12px] bg-white p-1.5 shadow-[0_10px_28px_rgba(17,24,39,0.14)] ring-1 ring-black/[0.06] anim-scale-in"
+                >
+                  <button
+                    role="menuitem"
+                    type="button"
+                    onClick={() => {
+                      setDesktopInsertOpen(false);
+                      imageFileRef.current?.click();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#111827] hover:bg-[#F4F5F7] transition-colors cursor-pointer"
+                  >
+                    <ImagePlus className="h-[18px] w-[18px] text-[#4B5563]" strokeWidth={1.75} />
+                    <span>Ảnh</span>
+                  </button>
+                  <button
+                    role="menuitem"
+                    type="button"
+                    onClick={() => {
+                      setDesktopInsertOpen(false);
+                      setShowSignModal(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium text-[#111827] hover:bg-[#F4F5F7] transition-colors cursor-pointer"
+                  >
+                    <PenTool className="h-[18px] w-[18px] text-[#4B5563]" strokeWidth={1.75} />
+                    <span>Chữ ký</span>
+                  </button>
+                  <button
+                    role="menuitem"
+                    type="button"
+                    onClick={() => {
+                      setDesktopInsertOpen(false);
+                      setActiveTool('rect-add');
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px] font-medium transition-colors cursor-pointer ${
+                      activeTool === 'rect-add'
+                        ? 'bg-[#EFF6FF] text-[#2563EB]'
+                        : 'text-[#111827] hover:bg-[#F4F5F7]'
+                    }`}
+                  >
+                    <Square className="h-[18px] w-[18px]" strokeWidth={1.75} />
+                    <span>Khung</span>
+                  </button>
+                </div>
+              )}
             </div>
-
-            <span className="mx-1.5 h-5 w-px bg-slate-200" aria-hidden="true" />
-
-            <button
-              type="button"
-              onClick={() => setShowSignModal(true)}
-              className="flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <PenTool className="h-3.5 w-3.5" />
-              <span>Chữ ký</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => imageFileRef.current?.click()}
-              className="flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <ImagePlus className="h-3.5 w-3.5" />
-              <span>Chèn ảnh</span>
-            </button>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          {/* RIGHT: Xem gốc (hold), Thu phóng, Mở PDF, Xuất PDF, Thuộc tính toggle, Cài app */}
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onPointerDown={() => setShowOriginalOnly(true)}
               onPointerUp={() => setShowOriginalOnly(false)}
               onPointerLeave={() => setShowOriginalOnly(false)}
-              className={`flex items-center gap-1.5 rounded border px-2 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`flex h-[36px] items-center gap-1.5 rounded-[8px] px-2 text-[13px] font-medium transition-colors duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
                 showOriginalOnly
-                  ? 'border-slate-900 bg-slate-900 text-white'
-                  : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                  ? 'bg-[#111827] text-white'
+                  : 'text-[#4B5563] hover:bg-[#F4F5F7] hover:text-[#111827]'
               }`}
-              title="Giữ nút này hoặc giữ phím Space để xem bản gốc Trước / Sau"
+              title="Nhấn giữ (hoặc giữ Space) để xem bản gốc"
+              aria-label="Xem gốc"
             >
-              <Eye className="h-3.5 w-3.5" />
-              <span>{showOriginalOnly ? 'Bản gốc' : 'Xem gốc'}</span>
+              <Eye className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75} />
+              <span className="hidden 2xl:inline">{showOriginalOnly ? 'Bản gốc' : 'Xem gốc'}</span>
             </button>
 
-            <span className="mx-0.5 h-5 w-px bg-slate-200" aria-hidden="true" />
-
-            {/* Compact Page Counter (no prev/next arrows; use scroll or keyboard arrows) */}
-            <span
-              className="px-1.5 font-mono text-xs font-medium text-slate-700 tabular-nums whitespace-nowrap"
-              title="Cuộn chuột hoặc bấm phím mũi tên trái/phải để chuyển trang"
-            >
-              {activePageIndex + 1} / {project.pages.length}
-            </span>
-
-            <span className="mx-0.5 h-5 w-px bg-slate-200" aria-hidden="true" />
-
-            {/* Zoom controls with "Vừa ngang" merged inside dropdown */}
-            <div className="flex items-center gap-0.5 rounded border border-slate-200 bg-white px-0.5 py-0.5">
+            {/* Zoom */}
+            <div className="flex items-center gap-0.5 rounded-[8px] bg-[#F4F5F7] p-0.5">
               <button
                 type="button"
                 onClick={() => {
@@ -2071,20 +2161,20 @@ export default function App() {
                   setZoom((z) => clampZoom(z - 0.15));
                 }}
                 disabled={zoom <= 0.25}
-                className="flex h-7 w-7 items-center justify-center rounded text-slate-700 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
-                title="Thu nhỏ trang (Ctrl + -)"
+                className="flex h-[32px] w-[28px] items-center justify-center rounded-[6px] text-[#4B5563] hover:bg-white hover:text-[#111827] disabled:opacity-30 transition-colors cursor-pointer"
+                title="Thu nhỏ trang (Ctrl + −)"
                 aria-label="Thu nhỏ trang"
               >
-                <Minus className="h-3.5 w-3.5" />
+                <Minus className="h-4 w-4" strokeWidth={1.75} />
               </button>
               <select
                 value={zoomSelectValue}
                 onChange={(e) => handleZoomSelectChange(e.target.value)}
-                className="h-7 rounded px-1.5 text-center font-mono text-xs font-medium text-slate-800 tabular-nums bg-transparent hover:bg-slate-100 focus:outline-none cursor-pointer"
-                aria-label="Mức phóng đại"
-                title="Chọn mức phóng đại hoặc Vừa ngang (Ctrl + 0)"
+                className="h-[32px] max-w-[96px] rounded-[6px] px-1 text-center font-mono text-[12px] font-medium text-[#111827] tabular-nums bg-transparent hover:bg-white focus:outline-none cursor-pointer"
+                aria-label="Thu phóng"
+                title="Chọn mức thu phóng hoặc Vừa ngang (Ctrl + 0)"
               >
-                <option value="fit">Vừa ngang ({Math.round(zoom * 100)}%)</option>
+                <option value="fit">Vừa ({Math.round(zoom * 100)}%)</option>
                 {zoomMode === 'manual' && !ZOOM_PRESETS.some((p) => Math.abs(p - zoom) < 0.01) && (
                   <option value="custom">{Math.round(zoom * 100)}%</option>
                 )}
@@ -2101,76 +2191,87 @@ export default function App() {
                   setZoom((z) => clampZoom(z + 0.15));
                 }}
                 disabled={zoom >= 3}
-                className="flex h-7 w-7 items-center justify-center rounded text-slate-700 hover:bg-slate-100 disabled:opacity-35 cursor-pointer"
+                className="flex h-[32px] w-[28px] items-center justify-center rounded-[6px] text-[#4B5563] hover:bg-white hover:text-[#111827] disabled:opacity-30 transition-colors cursor-pointer"
                 title="Phóng to trang (Ctrl + +)"
                 aria-label="Phóng to trang"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-4 w-4" strokeWidth={1.75} />
               </button>
             </div>
 
             <button
               type="button"
+              onClick={() => openFileRef.current?.click()}
+              className="flex h-[36px] items-center gap-1.5 rounded-[8px] px-2 text-[13px] font-medium text-[#4B5563] hover:bg-[#F4F5F7] hover:text-[#111827] transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
+              title="Mở file PDF khác từ máy"
+              aria-label="Mở PDF"
+            >
+              <FolderOpen className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75} />
+              <span className="hidden xl:inline">Mở PDF</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowExportModal(true)}
+              className="flex h-[36px] items-center gap-1.5 rounded-[8px] bg-[#2563EB] px-3 text-[13px] font-medium text-white hover:bg-blue-700 active:bg-blue-800 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-1"
+              title="Xuất file PDF mới"
+            >
+              <Download className="h-[18px] w-[18px] shrink-0" strokeWidth={1.75} />
+              <span>Xuất PDF</span>
+            </button>
+
+            <button
+              type="button"
               onClick={toggleInspector}
-              aria-label={desktopInspectorOpen ? 'Ẩn bảng thuộc tính' : 'Hiện bảng thuộc tính'}
-              title={desktopInspectorOpen ? 'Ẩn bảng thuộc tính' : 'Hiện bảng thuộc tính'}
-              className={`flex h-8 w-8 items-center justify-center rounded border transition-colors cursor-pointer ${
+              aria-label={desktopInspectorOpen ? 'Ẩn bảng Thuộc tính' : 'Hiện bảng Thuộc tính'}
+              title={desktopInspectorOpen ? 'Ẩn bảng Thuộc tính' : 'Hiện bảng Thuộc tính'}
+              className={`flex h-[36px] w-[36px] items-center justify-center rounded-[8px] transition-colors duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
                 desktopInspectorOpen
-                  ? 'border-blue-200 bg-blue-50 text-blue-700'
-                  : 'border-transparent text-slate-600 hover:bg-slate-100'
+                  ? 'bg-[#EFF6FF] text-[#2563EB]'
+                  : 'text-[#4B5563] hover:bg-[#F4F5F7] hover:text-[#111827]'
               }`}
             >
               {desktopInspectorOpen ? (
-                <PanelRightClose className="h-4 w-4" />
+                <PanelRightClose className="h-[18px] w-[18px]" strokeWidth={1.75} />
               ) : (
-                <PanelRightOpen className="h-4 w-4" />
+                <PanelRightOpen className="h-[18px] w-[18px]" strokeWidth={1.75} />
               )}
             </button>
+
+            <PWAInstallButton variant="desktop" />
           </div>
-        </div>
+        </header>
       )}
 
-      {/* Mobile Compact Context Strip (< 1024px) */}
+      {/* ====== B. IPHONE SINGLE TOP BAR (< 1024px) ====== */}
       {project && activePage && (
-        <div className="flex lg:hidden h-11 w-full shrink-0 items-center justify-between border-b border-slate-200 bg-white px-1.5">
-          <div className="flex items-center">
+        <header className="flex lg:hidden shrink-0 items-center justify-between gap-0.5 bg-white border-b border-black/[0.06] px-1 pt-[env(safe-area-inset-top)] min-h-[calc(52px+env(safe-area-inset-top))]">
+          <div className="flex items-center gap-0.5 min-w-0">
             <button
               type="button"
               onClick={toggleSidebar}
               aria-label="Mở danh sách trang"
               title="Danh sách trang"
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded text-slate-700 hover:bg-slate-100 cursor-pointer"
+              className="flex min-h-[44px] items-center gap-1 rounded-[8px] px-1.5 text-[#111827] hover:bg-[#F4F5F7] active:bg-[#E5E7EB] transition-colors cursor-pointer shrink-0"
             >
-              <PanelLeftOpen className="h-4 w-4" />
+              <PanelLeftOpen className="h-[22px] w-[22px] shrink-0 text-[#4B5563]" strokeWidth={1.75} />
+              <span className="font-mono text-[13px] font-medium tabular-nums">
+                {activePageIndex + 1}/{project.pages.length}
+              </span>
             </button>
-            <span className="px-1 font-mono text-xs font-medium text-slate-700 tabular-nums whitespace-nowrap">
-              {activePageIndex + 1} / {project.pages.length}
-            </span>
+            <div className="min-w-0 truncate">{saveStatusBadge(true)}</div>
           </div>
 
-          <div className="flex items-center">
-            {saveStatus === 'error' ? (
-              <span
-                className="mr-1 rounded bg-red-50 px-1.5 py-0.5 text-[10px] font-medium text-red-700"
-                title={saveError ?? 'Lưu lỗi'}
-              >
-                Lưu lỗi
-              </span>
-            ) : saveStatus === 'saving' ? (
-              <span className="mr-1 text-[10px] text-slate-500">Đang lưu…</span>
-            ) : saveStatus === 'saved' && !project.skipPersist ? (
-              <span className="mr-1 text-[10px] text-emerald-700">Đã lưu</span>
-            ) : null}
-
+          <div className="flex items-center shrink-0">
             <button
               type="button"
               disabled={historyPast.length === 0}
               onClick={handleUndo}
               aria-label="Hoàn tác"
               title="Hoàn tác"
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded text-slate-700 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[8px] text-[#4B5563] hover:bg-[#F4F5F7] active:bg-[#E5E7EB] disabled:opacity-30 cursor-pointer"
             >
-              <Undo2 className="h-4 w-4" />
+              <Undo2 className="h-[22px] w-[22px]" strokeWidth={1.75} />
             </button>
             <button
               type="button"
@@ -2178,43 +2279,67 @@ export default function App() {
               onClick={handleRedo}
               aria-label="Làm lại"
               title="Làm lại"
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded text-slate-700 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[8px] text-[#4B5563] hover:bg-[#F4F5F7] active:bg-[#E5E7EB] disabled:opacity-30 cursor-pointer"
             >
-              <Redo2 className="h-4 w-4" />
+              <Redo2 className="h-[22px] w-[22px]" strokeWidth={1.75} />
             </button>
             <button
               type="button"
               onClick={toggleInspector}
-              aria-label="Mở bảng thuộc tính"
-              title="Thuộc tính trang / khối"
-              className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded cursor-pointer ${
+              aria-label="Thuộc tính"
+              title="Thuộc tính"
+              className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[8px] transition-colors cursor-pointer ${
                 mobileInspectorOpen || selectedBlockIds.length > 0
-                  ? 'text-blue-700 bg-blue-50'
-                  : 'text-slate-700 hover:bg-slate-100'
+                  ? 'bg-[#EFF6FF] text-[#2563EB]'
+                  : 'text-[#4B5563] hover:bg-[#F4F5F7]'
               }`}
             >
-              <SlidersHorizontal className="h-4 w-4" />
+              <SlidersHorizontal className="h-[22px] w-[22px]" strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen((v) => !v);
+                setMobileInsertOpen(false);
+                setMobileInspectorOpen(false);
+              }}
+              aria-label="Mở menu tùy chọn"
+              title="Tùy chọn"
+              className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[8px] transition-colors cursor-pointer ${
+                mobileMenuOpen
+                  ? 'bg-[#EFF6FF] text-[#2563EB]'
+                  : 'text-[#4B5563] hover:bg-[#F4F5F7]'
+              }`}
+            >
+              <MoreHorizontal className="h-[22px] w-[22px]" strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowExportModal(true)}
+              className="ml-0.5 flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[8px] bg-[#2563EB] px-2.5 text-[14px] font-medium text-white active:bg-blue-700 transition-colors cursor-pointer shrink-0"
+            >
+              Xuất
             </button>
           </div>
-        </div>
+        </header>
       )}
 
-      {/* Main Editor Shell */}
+      {/* ====== START SCREEN (no file loaded) ====== */}
       {!project ? (
-        <main className="thin-scroll flex flex-1 min-h-0 flex-col items-center justify-start sm:justify-center overflow-y-auto p-4 sm:p-8">
-          <div className="w-full max-w-xl">
+        <main className="thin-scroll flex flex-1 min-h-0 flex-col items-center justify-start sm:justify-center overflow-y-auto p-4 sm:p-8 pb-[calc(env(safe-area-inset-bottom)+24px)]">
+          <div className="w-full max-w-lg anim-fade-in">
             <div
               onClick={() => openFileRef.current?.click()}
-              className="flex cursor-pointer flex-col items-center rounded-xl border-2 border-dashed border-slate-300 bg-white px-6 py-10 text-center transition-colors hover:border-blue-500 hover:bg-blue-50/20"
+              className="flex cursor-pointer flex-col items-center rounded-[16px] border border-dashed border-black/15 bg-white px-6 py-12 text-center shadow-[0_1px_3px_rgba(17,24,39,0.06)] transition-all duration-150 hover:border-[#2563EB] hover:shadow-[0_6px_20px_rgba(37,99,235,0.08)]"
             >
-              <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-slate-900 text-white">
-                <Upload className="h-6 w-6" />
+              <div className="flex h-12 w-12 items-center justify-center rounded-[12px] bg-[#EFF6FF] text-[#2563EB]">
+                <Upload className="h-6 w-6" strokeWidth={1.75} />
               </div>
-              <p className="mt-4 text-sm font-semibold text-slate-900">
+              <p className="mt-4 text-[15px] font-semibold text-[#111827]">
                 Kéo thả file PDF vào đây để mở
               </p>
-              <p className="mt-1 text-xs text-slate-500">
-                Mọi xử lý chạy hoàn toàn offline trên máy bạn — không tải file lên máy chủ.
+              <p className="mt-1.5 text-[13px] text-[#4B5563]">
+                Xử lý hoàn toàn offline trên máy bạn — không tải file lên mạng.
               </p>
               <button
                 type="button"
@@ -2222,9 +2347,9 @@ export default function App() {
                   e.stopPropagation();
                   openFileRef.current?.click();
                 }}
-                className="mt-5 flex min-h-[44px] items-center gap-2 rounded-md bg-blue-700 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-800 cursor-pointer"
+                className="mt-6 flex min-h-[44px] items-center gap-2 rounded-[8px] bg-[#2563EB] px-5 py-2.5 text-[14px] font-medium text-white hover:bg-blue-700 active:bg-blue-800 transition-colors cursor-pointer"
               >
-                <FolderOpen className="h-4 w-4" />
+                <FolderOpen className="h-[18px] w-[18px]" strokeWidth={1.75} />
                 <span>Mở PDF</span>
               </button>
               <button
@@ -2233,43 +2358,43 @@ export default function App() {
                   e.stopPropagation();
                   void handleOpenSample();
                 }}
-                className="mt-3 text-xs font-medium text-blue-700 underline underline-offset-2 hover:text-blue-900 cursor-pointer"
+                className="mt-3 min-h-[36px] text-[13px] font-medium text-[#2563EB] hover:underline underline-offset-2 cursor-pointer"
               >
                 Mở file mẫu tiếng Việt
               </button>
             </div>
 
-            {/* Recent documents list */}
             {!isHydrating && recentDocs.length > 0 && (
-              <section className="mt-6 rounded-xl border border-slate-200 bg-white overflow-hidden">
-                <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
-                  <h2 className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                    <Clock className="h-3.5 w-3.5 text-slate-400" />
+              <section className="mt-6 rounded-[16px] bg-white shadow-[0_1px_3px_rgba(17,24,39,0.06)] overflow-hidden">
+                <div className="flex items-center justify-between px-4 py-3 border-b border-black/[0.06]">
+                  <h2 className="flex items-center gap-2 text-[13px] font-semibold text-[#111827]">
+                    <Clock className="h-4 w-4 text-[#4B5563]" strokeWidth={1.75} />
                     Gần đây ({recentDocs.length}/10)
                   </h2>
                 </div>
-                <ul className="divide-y divide-slate-100">
+                <ul className="divide-y divide-black/[0.05]">
                   {recentDocs.map((item) => (
                     <li
                       key={item.id}
                       onClick={() => void openSavedDocumentById(item.id)}
-                      className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-slate-50 cursor-pointer"
+                      className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-[#F4F5F7]/70 active:bg-[#F4F5F7] transition-colors cursor-pointer"
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <FileText className="h-4 w-4 shrink-0 text-slate-400" />
+                      <div className="flex items-center gap-3 min-w-0">
+                        <FileText className="h-[18px] w-[18px] shrink-0 text-[#4B5563]" strokeWidth={1.75} />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
-                            <span className="truncate text-xs font-medium text-slate-900">
+                            <span className="truncate text-[14px] lg:text-[13px] font-medium text-[#111827]">
                               {item.title}
                             </span>
                             {item.isEncrypted && (
                               <Lock
-                                className="h-3 w-3 shrink-0 text-amber-600"
+                                className="h-3.5 w-3.5 shrink-0 text-amber-700"
+                                strokeWidth={1.75}
                                 aria-label="File có mật khẩu"
                               />
                             )}
                           </div>
-                          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500">
+                          <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-[#4B5563]">
                             <span className="font-mono tabular-nums">{item.pageCount} trang</span>
                             <span aria-hidden="true">·</span>
                             <span>{formatFileSize(item.sizeBytes)}</span>
@@ -2281,11 +2406,11 @@ export default function App() {
                       <button
                         type="button"
                         onClick={(e) => void handleDeleteRecent(item.id, e)}
-                        className="flex min-h-[44px] min-w-[44px] lg:min-h-[32px] lg:min-w-[32px] shrink-0 items-center justify-center rounded text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                        className="flex min-h-[44px] min-w-[44px] lg:min-h-[34px] lg:min-w-[34px] shrink-0 items-center justify-center rounded-[8px] text-[#4B5563] hover:bg-red-50 hover:text-[#DC2626] transition-colors cursor-pointer"
                         aria-label={`Xóa ${item.title} khỏi Gần đây`}
                         title="Xóa khỏi Gần đây"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-[18px] w-[18px] lg:h-[16px] lg:w-[16px]" strokeWidth={1.75} />
                       </button>
                     </li>
                   ))}
@@ -2296,7 +2421,7 @@ export default function App() {
         </main>
       ) : (
         <div className="relative flex flex-1 min-h-0 overflow-hidden">
-          {/* Desktop docked Left Sidebar (pushes content, does NOT overlay) */}
+          {/* Desktop docked Left Sidebar */}
           {desktopSidebarOpen && (
             <div className="hidden lg:flex h-full shrink-0">
               <PageSidebar
@@ -2352,10 +2477,10 @@ export default function App() {
             </div>
           )}
 
-          {/* Mobile slide-over Left Sidebar Drawer (< 1024px) */}
+          {/* Mobile slide-over Left Sidebar Drawer */}
           {mobilePagesOpen && (
-            <div className="lg:hidden fixed inset-0 z-40 flex">
-              <div className="relative z-10 h-full shadow-2xl">
+            <div className="lg:hidden fixed inset-0 z-40 flex anim-fade-in">
+              <div className="relative z-10 h-full shadow-[8px_0_28px_rgba(17,24,39,0.16)]">
                 <PageSidebar
                   pages={project.pages}
                   activePageId={activePage?.id ?? null}
@@ -2413,16 +2538,16 @@ export default function App() {
                 />
               </div>
               <div
-                className="flex-1 bg-slate-900/30"
+                className="flex-1 bg-black/25"
                 onClick={() => setMobilePagesOpen(false)}
               />
             </div>
           )}
 
           {/* Center Scrollable PDF Viewport */}
-          <div className="relative flex flex-1 min-w-0 flex-col overflow-hidden bg-[#eef0f3]">
+          <div className="relative flex flex-1 min-w-0 flex-col overflow-hidden bg-[#F4F5F7]">
             <main ref={canvasScrollRef} className="thin-scroll relative flex-1 min-h-0 overflow-auto">
-              <div className="min-h-full w-fit min-w-full space-y-5 sm:space-y-6 px-3 sm:px-6 pt-3 sm:pt-6 pb-24 lg:pb-12">
+              <div className={`min-h-full w-fit min-w-full space-y-6 px-3 sm:px-6 pt-4 sm:pt-6 ${mobileInspectorOpen ? 'pb-[60dvh]' : 'pb-28'} lg:pb-12`}>
                 {project.pages.map((pg, idx) => {
                   const isActive = pg.id === activePage?.id;
                   const isNear = Math.abs(idx - activePageIndex) <= 1;
@@ -2555,7 +2680,7 @@ export default function App() {
                                 : p
                             )
                           );
-                          notify('Đã xóa vùng chọn (Ctrl+Z để hoàn tác · bật Xem trước trong Thuộc tính trang).', 'ok');
+                          notify('Đã xóa vùng chọn (Ctrl+Z để hoàn tác · bật Xem trước trong Thuộc tính).', 'ok');
                         }}
                         onToggleRedactionZone={(id) => {
                           commitPageChange((pages) =>
@@ -2630,21 +2755,21 @@ export default function App() {
             </main>
           </div>
 
-          {/* Desktop docked Right Panel (sits below toolbar in flex row, never covers toolbar) */}
+          {/* Desktop docked Right Panel */}
           {inspectorProps && desktopInspectorOpen && (
             <div className="hidden lg:flex h-full shrink-0">
               <InspectorPanel {...inspectorProps} />
             </div>
           )}
 
-          {/* Mobile Right Panel Bottom Sheet (< 1024px) */}
+          {/* Mobile Right Panel Bottom Sheet */}
           {inspectorProps && mobileInspectorOpen && (
-            <div className="lg:hidden fixed inset-0 z-40 flex flex-col justify-end">
+            <div className="lg:hidden fixed inset-0 z-40 flex flex-col justify-end anim-fade-in">
               <div
-                className="flex-1 bg-slate-900/30"
+                className="flex-1 bg-black/20"
                 onClick={() => setMobileInspectorOpen(false)}
               />
-              <div className="relative z-10 w-full">
+              <div className="relative z-10 w-full anim-slide-up">
                 <InspectorPanel
                   {...inspectorProps}
                   onClose={() => setMobileInspectorOpen(false)}
@@ -2655,193 +2780,237 @@ export default function App() {
         </div>
       )}
 
-      {/* Mobile Bottom Toolbar (< 1024px, safe-area aware, >=44px tap targets) */}
+      {/* ====== B. IPHONE BOTTOM TOOLBAR (< 1024px) ====== */}
       {project && activePage && (
         <nav
           aria-label="Công cụ chỉnh sửa"
-          className="lg:hidden fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)]"
+          className="lg:hidden fixed inset-x-0 bottom-0 z-30 bg-white border-t border-black/[0.06] pb-[env(safe-area-inset-bottom)] shadow-[0_-2px_12px_rgba(17,24,39,0.06)]"
         >
           <div className="grid grid-cols-5">
-            {(
-              [
-                { id: 'select', label: 'Chọn', icon: MousePointer2 },
-                { id: 'cut-image', label: 'Vùng', icon: Scissors },
-                { id: 'text-add', label: 'Thêm chữ', icon: Type },
-                { id: 'redact-box', label: 'Xóa vùng', icon: Eraser },
-              ] as Array<{ id: ToolId; label: string; icon: React.ElementType }>
-            ).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setMatchStyleSourceMode(false);
-                  setActiveTool(item.id);
-                  setMobileMoreOpen(false);
-                }}
-                className={`flex min-h-[52px] min-w-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer ${
-                  activeTool === item.id
-                    ? 'text-blue-700 bg-blue-50/70'
-                    : 'text-slate-600 active:bg-slate-100'
-                }`}
-              >
-                <item.icon className="h-4 w-4" />
-                <span>{item.label}</span>
-              </button>
-            ))}
+            {PRIMARY_TOOLS.map((item) => {
+              const active = activeTool === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setMatchStyleSourceMode(false);
+                    setActiveTool(item.id);
+                    setMobileInsertOpen(false);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`flex min-h-[56px] min-w-[44px] flex-col items-center justify-center gap-0.5 text-[12px] font-medium transition-colors cursor-pointer ${
+                    active ? 'bg-[#EFF6FF] text-[#2563EB]' : 'text-[#4B5563] active:bg-[#F4F5F7]'
+                  }`}
+                >
+                  <item.icon className="h-[22px] w-[22px]" strokeWidth={1.75} />
+                  <span className="truncate max-w-full px-0.5">{item.label}</span>
+                </button>
+              );
+            })}
             <button
               type="button"
-              onClick={() => setMobileMoreOpen((v) => !v)}
-              aria-label="Thêm công cụ"
-              title="Thêm công cụ"
-              className={`flex min-h-[52px] min-w-[44px] flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer ${
-                mobileMoreOpen ? 'text-blue-700 bg-blue-50/70' : 'text-slate-600 active:bg-slate-100'
+              onClick={() => {
+                setMobileInsertOpen((v) => !v);
+                setMobileMenuOpen(false);
+                setMobileInspectorOpen(false);
+              }}
+              aria-label="Chèn"
+              title="Chèn ảnh, chữ ký hoặc khung"
+              className={`flex min-h-[56px] min-w-[44px] flex-col items-center justify-center gap-0.5 text-[12px] font-medium transition-colors cursor-pointer ${
+                mobileInsertOpen || activeTool === 'rect-add'
+                  ? 'bg-[#EFF6FF] text-[#2563EB]'
+                  : 'text-[#4B5563] active:bg-[#F4F5F7]'
               }`}
             >
-              <MoreHorizontal className="h-4 w-4" />
-              <span>Thêm</span>
+              <Plus className="h-[22px] w-[22px]" strokeWidth={1.75} />
+              <span>Chèn</span>
             </button>
           </div>
         </nav>
       )}
 
-      {/* Mobile "Thêm" Menu Sheet */}
-      {project && activePage && mobileMoreOpen && (
-        <div className="lg:hidden fixed inset-0 z-40 flex flex-col justify-end">
-          <div className="flex-1 bg-slate-900/30" onClick={() => setMobileMoreOpen(false)} />
-          <div className="relative z-10 rounded-t-2xl border-t border-slate-200 bg-white px-4 pt-2 pb-[calc(env(safe-area-inset-bottom)+16px)] shadow-2xl">
-            <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-slate-300" aria-hidden="true" />
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-              <span className="text-xs font-semibold text-slate-900">Thêm công cụ</span>
+      {/* ====== MOBILE "CHÈN ＋" SHEET (Ảnh, Chữ ký, Khung) ====== */}
+      {project && activePage && mobileInsertOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-40 flex flex-col justify-end bg-black/25 anim-fade-in"
+          onClick={() => setMobileInsertOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="rounded-t-[16px] bg-white px-4 pt-2.5 pb-[calc(env(safe-area-inset-bottom)+16px)] shadow-[0_-8px_30px_rgba(17,24,39,0.16)] anim-slide-up"
+          >
+            <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-black/20" aria-hidden="true" />
+            <div className="flex items-center justify-between pb-2 border-b border-black/[0.06]">
+              <span className="text-[15px] font-semibold text-[#111827]">Chèn vào trang</span>
               <button
                 type="button"
-                onClick={() => setMobileMoreOpen(false)}
-                aria-label="Đóng menu thêm"
-                title="Đóng menu thêm"
-                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded text-slate-500 hover:bg-slate-100 cursor-pointer"
+                onClick={() => setMobileInsertOpen(false)}
+                aria-label="Đóng"
+                title="Đóng"
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[8px] text-[#4B5563] hover:bg-[#F4F5F7] cursor-pointer"
               >
-                <X className="h-4 w-4" />
+                <X className="h-[22px] w-[22px]" strokeWidth={1.75} />
               </button>
             </div>
-
-            <div className="mt-3 grid grid-cols-3 gap-2">
+            <div className="mt-3 grid grid-cols-3 gap-2.5">
               <button
                 type="button"
                 onClick={() => {
-                  setActiveTool('rect-add');
-                  setMobileMoreOpen(false);
+                  setMobileInsertOpen(false);
+                  imageFileRef.current?.click();
                 }}
-                className="flex min-h-[56px] flex-col items-center justify-center gap-1 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 active:bg-slate-50 cursor-pointer"
+                className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-[12px] bg-[#F4F5F7] text-[14px] font-medium text-[#111827] active:bg-[#E5E7EB] transition-colors cursor-pointer"
               >
-                <Square className="h-4 w-4" />
-                <span>Khung</span>
+                <ImagePlus className="h-[22px] w-[22px] text-[#2563EB]" strokeWidth={1.75} />
+                <span>Ảnh</span>
               </button>
               <button
                 type="button"
                 onClick={() => {
+                  setMobileInsertOpen(false);
                   setShowSignModal(true);
-                  setMobileMoreOpen(false);
                 }}
-                className="flex min-h-[56px] flex-col items-center justify-center gap-1 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 active:bg-slate-50 cursor-pointer"
+                className="flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-[12px] bg-[#F4F5F7] text-[14px] font-medium text-[#111827] active:bg-[#E5E7EB] transition-colors cursor-pointer"
               >
-                <PenTool className="h-4 w-4" />
+                <PenTool className="h-[22px] w-[22px] text-[#2563EB]" strokeWidth={1.75} />
                 <span>Chữ ký</span>
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  imageFileRef.current?.click();
-                  setMobileMoreOpen(false);
+                  setMobileInsertOpen(false);
+                  setActiveTool('rect-add');
                 }}
-                className="flex min-h-[56px] flex-col items-center justify-center gap-1 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 active:bg-slate-50 cursor-pointer"
+                className={`flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-[12px] text-[14px] font-medium transition-colors cursor-pointer ${
+                  activeTool === 'rect-add'
+                    ? 'bg-[#EFF6FF] text-[#2563EB]'
+                    : 'bg-[#F4F5F7] text-[#111827] active:bg-[#E5E7EB]'
+                }`}
               >
-                <ImagePlus className="h-4 w-4" />
-                <span>Chèn ảnh</span>
+                <Square className="h-[22px] w-[22px] text-[#2563EB]" strokeWidth={1.75} />
+                <span>Khung</span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ====== MOBILE MENU "⋯" SHEET (Mở PDF, Xem gốc, Thu phóng, Cài app) ====== */}
+      {project && activePage && mobileMenuOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-40 flex flex-col justify-end bg-black/25 anim-fade-in"
+          onClick={() => setMobileMenuOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="rounded-t-[16px] bg-white px-4 pt-2.5 pb-[calc(env(safe-area-inset-bottom)+16px)] shadow-[0_-8px_30px_rgba(17,24,39,0.16)] anim-slide-up"
+          >
+            <div className="mx-auto mb-2 h-1 w-10 rounded-full bg-black/20" aria-hidden="true" />
+            <div className="flex items-center justify-between pb-2 border-b border-black/[0.06]">
+              <div className="min-w-0 pr-2">
+                <span className="block truncate text-[15px] font-semibold text-[#111827]">
+                  {project.title}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="Đóng"
+                title="Đóng"
+                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-[8px] text-[#4B5563] hover:bg-[#F4F5F7] cursor-pointer"
+              >
+                <X className="h-[22px] w-[22px]" strokeWidth={1.75} />
+              </button>
+            </div>
+
+            <div className="mt-2 space-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  openFileRef.current?.click();
+                }}
+                className="flex min-h-[48px] w-full items-center gap-3 rounded-[8px] px-3 text-[15px] font-medium text-[#111827] hover:bg-[#F4F5F7] active:bg-[#E5E7EB] transition-colors cursor-pointer"
+              >
+                <FolderOpen className="h-[22px] w-[22px] text-[#4B5563]" strokeWidth={1.75} />
+                <span>Mở PDF</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => {
                   setShowOriginalOnly((v) => !v);
-                  setMobileMoreOpen(false);
+                  setMobileMenuOpen(false);
                 }}
-                className={`flex min-h-[56px] flex-col items-center justify-center gap-1 rounded-lg border text-xs font-medium cursor-pointer ${
+                className={`flex min-h-[48px] w-full items-center justify-between rounded-[8px] px-3 text-[15px] font-medium transition-colors cursor-pointer ${
                   showOriginalOnly
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-200 text-slate-700 active:bg-slate-50'
+                    ? 'bg-[#EFF6FF] text-[#2563EB]'
+                    : 'text-[#111827] hover:bg-[#F4F5F7] active:bg-[#E5E7EB]'
                 }`}
               >
-                <Eye className="h-4 w-4" />
-                <span>{showOriginalOnly ? 'Đang xem gốc' : 'Xem gốc'}</span>
+                <span className="flex items-center gap-3">
+                  <Eye
+                    className={`h-[22px] w-[22px] ${showOriginalOnly ? 'text-[#2563EB]' : 'text-[#4B5563]'}`}
+                    strokeWidth={1.75}
+                  />
+                  <span>Xem gốc</span>
+                </span>
+                <span className="text-[13px] font-medium">
+                  {showOriginalOnly ? 'Đang bật' : 'Đang tắt'}
+                </span>
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileInspectorOpen(true);
-                  setMobileMoreOpen(false);
-                }}
-                className="flex min-h-[56px] flex-col items-center justify-center gap-1 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 active:bg-slate-50 cursor-pointer"
-              >
-                <SlidersHorizontal className="h-4 w-4" />
-                <span>Thuộc tính</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobilePagesOpen(true);
-                  setMobileMoreOpen(false);
-                }}
-                className="flex min-h-[56px] flex-col items-center justify-center gap-1 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 active:bg-slate-50 cursor-pointer"
-              >
-                <PanelLeftOpen className="h-4 w-4" />
-                <span>Trang ({project.pages.length})</span>
-              </button>
-            </div>
 
-            {/* Mobile zoom controls inside "Thêm" menu */}
-            <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
-              <span className="text-xs font-medium text-slate-600">Phóng đại</span>
-              <div className="flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setZoomMode('manual');
-                    setZoom((z) => clampZoom(z - 0.15));
-                  }}
-                  aria-label="Thu nhỏ trang"
-                  title="Thu nhỏ trang"
-                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded text-slate-700 active:bg-slate-200 cursor-pointer"
-                >
-                  <Minus className="h-4 w-4" />
-                </button>
-                <select
-                  value={zoomSelectValue}
-                  onChange={(e) => handleZoomSelectChange(e.target.value)}
-                  aria-label="Chọn mức phóng đại"
-                  title="Chọn mức phóng đại"
-                  className="min-h-[44px] rounded bg-transparent px-2 font-mono text-xs font-medium text-slate-800 tabular-nums"
-                >
-                  <option value="fit">Vừa ngang ({Math.round(zoom * 100)}%)</option>
-                  {zoomMode === 'manual' && !ZOOM_PRESETS.some((p) => Math.abs(p - zoom) < 0.01) && (
-                    <option value="custom">{Math.round(zoom * 100)}%</option>
-                  )}
-                  {ZOOM_PRESETS.map((p) => (
-                    <option key={p} value={String(p)}>
-                      {Math.round(p * 100)}%
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setZoomMode('manual');
-                    setZoom((z) => clampZoom(z + 0.15));
-                  }}
-                  aria-label="Phóng to trang"
-                  title="Phóng to trang"
-                  className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded text-slate-700 active:bg-slate-200 cursor-pointer"
-                >
-                  <Plus className="h-4 w-4" />
-                </button>
+              <div className="flex items-center justify-between gap-2 rounded-[8px] px-3 py-2">
+                <span className="text-[15px] font-medium text-[#111827]">Thu phóng</span>
+                <div className="flex items-center gap-1 rounded-[8px] bg-[#F4F5F7] p-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setZoomMode('manual');
+                      setZoom((z) => clampZoom(z - 0.15));
+                    }}
+                    aria-label="Thu nhỏ trang"
+                    title="Thu nhỏ trang"
+                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[6px] text-[#111827] active:bg-white cursor-pointer"
+                  >
+                    <Minus className="h-[22px] w-[22px]" strokeWidth={1.75} />
+                  </button>
+                  <select
+                    value={zoomSelectValue}
+                    onChange={(e) => handleZoomSelectChange(e.target.value)}
+                    aria-label="Chọn mức thu phóng"
+                    className="min-h-[44px] rounded-[6px] bg-transparent px-1 font-mono text-[16px] font-medium text-[#111827] tabular-nums"
+                  >
+                    <option value="fit">Vừa ({Math.round(zoom * 100)}%)</option>
+                    {zoomMode === 'manual' && !ZOOM_PRESETS.some((p) => Math.abs(p - zoom) < 0.01) && (
+                      <option value="custom">{Math.round(zoom * 100)}%</option>
+                    )}
+                    {ZOOM_PRESETS.map((p) => (
+                      <option key={p} value={String(p)}>
+                        {Math.round(p * 100)}%
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setZoomMode('manual');
+                      setZoom((z) => clampZoom(z + 0.15));
+                    }}
+                    aria-label="Phóng to trang"
+                    title="Phóng to trang"
+                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[6px] text-[#111827] active:bg-white cursor-pointer"
+                  >
+                    <Plus className="h-[22px] w-[22px]" strokeWidth={1.75} />
+                  </button>
+                </div>
               </div>
+
+              <PWAInstallButton
+                variant="mobile-menu"
+                onAction={() => setMobileMenuOpen(false)}
+              />
             </div>
           </div>
         </div>
@@ -2849,19 +3018,20 @@ export default function App() {
 
       {/* Drag-and-drop overlay */}
       {isDraggingFile && (
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-blue-900/20 backdrop-blur-[1px]">
-          <div className="rounded-lg border-2 border-dashed border-blue-700 bg-white px-8 py-6 text-center shadow-lg">
-            <Upload className="mx-auto h-7 w-7 text-blue-700" />
-            <p className="mt-2 text-sm font-semibold text-slate-900">Thả file PDF vào đây để mở</p>
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[#2563EB]/10 backdrop-blur-[1px] anim-fade-in">
+          <div className="rounded-[16px] border-2 border-dashed border-[#2563EB] bg-white px-8 py-6 text-center shadow-[0_12px_36px_rgba(17,24,39,0.14)]">
+            <Upload className="mx-auto h-7 w-7 text-[#2563EB]" strokeWidth={1.75} />
+            <p className="mt-2 text-[14px] font-semibold text-[#111827]">Thả file PDF vào đây để mở</p>
           </div>
         </div>
       )}
 
       {/* Loading overlay */}
       {loadingText && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30">
-          <div className="rounded-lg border border-slate-200 bg-white px-6 py-4 text-sm font-medium text-slate-800 shadow-lg">
-            {loadingText}
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 anim-fade-in">
+          <div className="flex items-center gap-2.5 rounded-[12px] bg-white px-5 py-3.5 text-[14px] font-medium text-[#111827] shadow-[0_12px_32px_rgba(17,24,39,0.16)]">
+            <Loader2 className="h-4 w-4 animate-spin text-[#2563EB]" strokeWidth={2} />
+            <span>{loadingText}</span>
           </div>
         </div>
       )}
@@ -2869,15 +3039,17 @@ export default function App() {
       {/* Toast notification */}
       {toast && (
         <div
-          className={`fixed bottom-[calc(env(safe-area-inset-bottom)+64px)] lg:bottom-4 right-3 sm:right-4 z-50 flex max-w-[calc(100vw-24px)] items-center gap-2 rounded-md border px-3.5 py-2 text-xs font-medium shadow-md ${
+          className={`fixed bottom-[calc(env(safe-area-inset-bottom)+68px)] lg:bottom-4 right-3 sm:right-4 z-50 flex max-w-[calc(100vw-24px)] items-center gap-2 rounded-[10px] px-3.5 py-2.5 text-[13px] font-medium shadow-[0_6px_20px_rgba(17,24,39,0.14)] anim-slide-up ${
             toast.tone === 'ok'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              ? 'bg-emerald-50 text-emerald-900'
               : toast.tone === 'warn'
-              ? 'border-amber-200 bg-amber-50 text-amber-900'
-              : 'border-slate-200 bg-white text-slate-800'
+              ? 'bg-amber-50 text-amber-900'
+              : 'bg-white text-[#111827] ring-1 ring-black/[0.06]'
           }`}
         >
-          {toast.tone === 'ok' && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-700" />}
+          {toast.tone === 'ok' && (
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" strokeWidth={1.75} />
+          )}
           <span>{toast.text}</span>
         </div>
       )}
@@ -2886,14 +3058,16 @@ export default function App() {
 
       {/* Password modal for encrypted PDFs */}
       {pendingPassword && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
-          <div className="w-full max-w-sm rounded-lg border border-slate-200 bg-white p-5 shadow-xl">
-            <h3 className="text-sm font-semibold text-slate-900">File PDF có mật khẩu</h3>
-            <p className="mt-1 text-xs text-slate-600">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/30 p-0 sm:p-4 anim-fade-in">
+          <div className="w-full max-w-sm rounded-t-[16px] sm:rounded-[16px] bg-white p-5 pb-[calc(env(safe-area-inset-bottom)+20px)] sm:pb-5 shadow-[0_16px_48px_rgba(17,24,39,0.2)] anim-slide-up sm:anim-scale-in">
+            <h3 className="text-[15px] lg:text-[14px] font-semibold text-[#111827]">
+              File PDF có mật khẩu
+            </h3>
+            <p className="mt-1.5 text-[14px] lg:text-[13px] text-[#4B5563]">
               {pendingPassword.reopenRecord
                 ? 'Nhập lại mật khẩu (ứng dụng không bao giờ lưu mật khẩu) để mở '
                 : 'Nhập mật khẩu để mở '}
-              <strong>{pendingPassword.fileName}</strong>:
+              <strong className="text-[#111827]">{pendingPassword.fileName}</strong>:
             </p>
             <input
               type="password"
@@ -2906,26 +3080,26 @@ export default function App() {
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void handleSubmitPassword();
               }}
-              className="mt-3 w-full rounded-md border border-slate-200 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
+              className="mt-3 h-[44px] lg:h-[38px] w-full rounded-[8px] bg-[#F4F5F7] px-3 text-[16px] lg:text-[13px] text-[#111827] border border-transparent focus:border-[#2563EB] focus:bg-white focus:outline-none"
               placeholder="Nhập mật khẩu PDF…"
             />
             {passwordError && (
-              <p className="mt-1.5 text-[11px] text-red-600">{passwordError}</p>
+              <p className="mt-1.5 text-[12px] text-[#DC2626]">{passwordError}</p>
             )}
             {!pendingPassword.reopenRecord && (
-              <label className="mt-3 flex items-start gap-2 text-[11px] text-slate-600 cursor-pointer">
+              <label className="mt-3 flex items-start gap-2.5 text-[12px] text-[#4B5563] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={dontSaveEncrypted}
                   onChange={(e) => setDontSaveEncrypted(e.target.checked)}
-                  className="mt-0.5 accent-blue-700"
+                  className="mt-0.5 h-4 w-4 accent-[#2563EB]"
                 />
                 <span>
                   Không lưu file có mật khẩu này trên máy (mật khẩu luôn chỉ giữ trong bộ nhớ tạm).
                 </span>
               </label>
             )}
-            <div className="mt-4 flex justify-end gap-2">
+            <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -2933,14 +3107,14 @@ export default function App() {
                   setPasswordInput('');
                   setPasswordError(null);
                 }}
-                className="min-h-[40px] lg:min-h-0 rounded-md border border-slate-200 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
+                className="min-h-[44px] lg:min-h-[38px] rounded-[8px] bg-[#F4F5F7] px-4 text-[14px] lg:text-[13px] font-medium text-[#111827] hover:bg-[#E5E7EB] transition-colors cursor-pointer"
               >
                 Hủy
               </button>
               <button
                 type="button"
                 onClick={() => void handleSubmitPassword()}
-                className="min-h-[40px] lg:min-h-0 rounded-md bg-blue-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-800 cursor-pointer"
+                className="min-h-[44px] lg:min-h-[38px] rounded-[8px] bg-[#2563EB] px-4 text-[14px] lg:text-[13px] font-medium text-white hover:bg-blue-700 transition-colors cursor-pointer"
               >
                 Mở khóa
               </button>

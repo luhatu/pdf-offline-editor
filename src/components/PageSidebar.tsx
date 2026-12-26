@@ -43,37 +43,40 @@ export const PageSidebar: React.FC<PageSidebarProps> = ({
   const [overIdx, setOverIdx] = useState<number | null>(null);
 
   return (
-    <aside className="flex h-full w-[260px] lg:w-[224px] max-w-[85vw] shrink-0 flex-col border-r border-slate-200 bg-white">
-      <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2">
-        <span className="text-xs font-semibold text-slate-800">
-          Trang <span className="font-mono font-normal text-slate-500 tabular-nums">({pages.length})</span>
+    <aside className="flex h-full w-[264px] lg:w-[228px] max-w-[85vw] shrink-0 flex-col bg-white border-r border-black/[0.06] pt-[env(safe-area-inset-top)] lg:pt-0">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 lg:py-2.5 border-b border-black/[0.06]">
+        <span className="text-[14px] lg:text-[13px] font-semibold text-[#111827] whitespace-nowrap">
+          Trang{' '}
+          <span className="font-mono font-normal text-[#4B5563] tabular-nums">
+            ({pages.length})
+          </span>
         </span>
         <div className="flex items-center gap-1">
           <button
             type="button"
             onClick={onMergePdf}
-            className="flex min-h-[44px] lg:min-h-0 items-center gap-1 rounded px-2 py-1 text-xs font-medium text-blue-700 transition-colors hover:bg-blue-50 whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex min-h-[44px] lg:min-h-[32px] items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] lg:text-[12px] font-medium text-[#2563EB] transition-colors duration-150 hover:bg-[#EFF6FF] active:bg-blue-100 whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
             title="Ghép thêm file PDF khác vào cuối tài liệu"
-            aria-label="Ghép thêm file PDF"
+            aria-label="Ghép PDF"
           >
-            <FilePlus2 className="h-3.5 w-3.5" />
+            <FilePlus2 className="h-[18px] w-[18px] lg:h-[16px] lg:w-[16px]" strokeWidth={1.75} />
             <span>Ghép PDF</span>
           </button>
           {onCloseMobile && (
             <button
               type="button"
               onClick={onCloseMobile}
-              className="flex min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+              className="flex min-h-[44px] min-w-[44px] lg:min-h-[32px] lg:min-w-[32px] items-center justify-center rounded-[8px] text-[#4B5563] hover:bg-[#F4F5F7] hover:text-[#111827] transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
               aria-label="Đóng danh sách trang"
               title="Đóng danh sách trang"
             >
-              <X className="h-4 w-4" />
+              <X className="h-[22px] w-[22px] lg:h-[18px] lg:w-[18px]" strokeWidth={1.75} />
             </button>
           )}
         </div>
       </div>
 
-      <div className="thin-scroll flex-1 overflow-y-auto p-2.5 space-y-2.5 pb-[calc(env(safe-area-inset-bottom)+12px)] lg:pb-2.5">
+      <div className="thin-scroll flex-1 overflow-y-auto p-3 space-y-3 pb-[calc(env(safe-area-inset-bottom)+16px)] lg:pb-3">
         {pages.map((page, idx) => {
           const isActive = page.id === activePageId;
           const isDropTarget = overIdx === idx && dragIdx !== null && dragIdx !== idx;
@@ -113,13 +116,13 @@ export const PageSidebar: React.FC<PageSidebarProps> = ({
                 setOverIdx(null);
               }}
               onClick={() => onSelectPage(page.id)}
-              className={`group rounded-md border p-2 transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+              className={`group rounded-[10px] p-2 transition-all duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
                 isActive
-                  ? 'border-blue-600 bg-blue-50/40'
-                  : 'border-slate-200 bg-white hover:border-slate-300'
-              } ${isDropTarget ? 'ring-2 ring-blue-500 ring-offset-1' : ''}`}
+                  ? 'bg-[#EFF6FF] ring-1 ring-[#2563EB]/40'
+                  : 'bg-[#F4F5F7]/60 hover:bg-[#F4F5F7]'
+              } ${isDropTarget ? 'ring-2 ring-[#2563EB] ring-offset-1' : ''}`}
             >
-              <div className="relative flex aspect-[3/4] w-full items-center justify-center overflow-hidden rounded border border-slate-100 bg-slate-50">
+              <div className="relative flex aspect-[3/4] w-full items-center justify-center overflow-hidden rounded-[6px] bg-white shadow-[0_1px_3px_rgba(17,24,39,0.08)]">
                 {page.thumbnailUrl ? (
                   <img
                     src={page.thumbnailUrl}
@@ -135,31 +138,37 @@ export const PageSidebar: React.FC<PageSidebarProps> = ({
                     }
                   />
                 ) : (
-                  <span className="font-mono text-xs text-slate-400 tabular-nums">{idx + 1}</span>
+                  <span className="font-mono text-[12px] text-[#4B5563] tabular-nums">
+                    {idx + 1}
+                  </span>
                 )}
                 <span
-                  className="absolute left-1 top-1 rounded bg-white/85 p-0.5 text-slate-400 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+                  className="absolute left-1.5 top-1.5 rounded-[6px] bg-white/90 p-1 text-[#4B5563] opacity-0 shadow-xs transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
                   title="Kéo thả để đổi thứ tự trang"
                 >
-                  <GripVertical className="h-3.5 w-3.5" />
+                  <GripVertical className="h-3.5 w-3.5" strokeWidth={1.75} />
                 </span>
               </div>
 
-              <div className="mt-2 flex items-center justify-between gap-1">
-                <div className="min-w-0 truncate text-[11px] text-slate-600">
-                  <span className="font-mono font-semibold text-slate-800 tabular-nums">
+              <div className="mt-2 flex items-center justify-between gap-1 px-0.5">
+                <div className="min-w-0 truncate text-[12px] text-[#4B5563]">
+                  <span
+                    className={`font-mono font-semibold tabular-nums ${
+                      isActive ? 'text-[#2563EB]' : 'text-[#111827]'
+                    }`}
+                  >
                     {idx + 1}
                   </span>
-                  <span className="mx-1 text-slate-300" aria-hidden="true">
+                  <span className="mx-1 text-black/20" aria-hidden="true">
                     ·
                   </span>
                   <span
                     className={
                       page.kind === 'scan'
-                        ? 'text-amber-700 font-medium'
+                        ? 'text-amber-800 font-medium'
                         : page.kind === 'mixed'
-                        ? 'text-blue-700'
-                        : 'text-slate-500'
+                        ? 'text-[#2563EB]'
+                        : 'text-[#4B5563]'
                     }
                   >
                     {pageKindLabel(page.kind)}
@@ -167,10 +176,10 @@ export const PageSidebar: React.FC<PageSidebarProps> = ({
                   </span>
                   {totalEdits > 0 && (
                     <>
-                      <span className="mx-1 text-slate-300" aria-hidden="true">
+                      <span className="mx-1 text-black/20" aria-hidden="true">
                         ·
                       </span>
-                      <span className="font-mono text-blue-700 tabular-nums">
+                      <span className="font-mono font-medium text-[#2563EB] tabular-nums">
                         {totalEdits} sửa
                       </span>
                     </>
@@ -179,7 +188,7 @@ export const PageSidebar: React.FC<PageSidebarProps> = ({
               </div>
 
               <div
-                className={`mt-1.5 flex items-center justify-between border-t border-slate-100 pt-1.5 transition-opacity ${
+                className={`mt-1.5 flex items-center justify-between pt-1.5 border-t border-black/[0.06] transition-opacity duration-150 ${
                   isActive
                     ? 'opacity-100 pointer-events-auto'
                     : 'opacity-0 pointer-events-none lg:group-hover:opacity-100 lg:group-hover:pointer-events-auto lg:group-focus-within:opacity-100 lg:group-focus-within:pointer-events-auto'
@@ -192,11 +201,11 @@ export const PageSidebar: React.FC<PageSidebarProps> = ({
                       e.stopPropagation();
                       onRotatePage(page.id, -90);
                     }}
-                    className="flex min-h-[36px] min-w-[36px] lg:min-h-0 lg:min-w-0 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
+                    className="flex min-h-[40px] min-w-[40px] lg:min-h-[28px] lg:min-w-[28px] items-center justify-center rounded-[6px] text-[#4B5563] hover:bg-white hover:text-[#111827] transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
                     title="Xoay trái 90°"
                     aria-label="Xoay trái 90 độ"
                   >
-                    <RotateCcw className="h-3.5 w-3.5" />
+                    <RotateCcw className="h-[18px] w-[18px] lg:h-[15px] lg:w-[15px]" strokeWidth={1.75} />
                   </button>
                   <button
                     type="button"
@@ -204,11 +213,11 @@ export const PageSidebar: React.FC<PageSidebarProps> = ({
                       e.stopPropagation();
                       onRotatePage(page.id, 90);
                     }}
-                    className="flex min-h-[36px] min-w-[36px] lg:min-h-0 lg:min-w-0 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
+                    className="flex min-h-[40px] min-w-[40px] lg:min-h-[28px] lg:min-w-[28px] items-center justify-center rounded-[6px] text-[#4B5563] hover:bg-white hover:text-[#111827] transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
                     title="Xoay phải 90°"
                     aria-label="Xoay phải 90 độ"
                   >
-                    <RotateCw className="h-3.5 w-3.5" />
+                    <RotateCw className="h-[18px] w-[18px] lg:h-[15px] lg:w-[15px]" strokeWidth={1.75} />
                   </button>
                   <button
                     type="button"
@@ -216,11 +225,11 @@ export const PageSidebar: React.FC<PageSidebarProps> = ({
                       e.stopPropagation();
                       onDuplicatePage(page.id);
                     }}
-                    className="flex min-h-[36px] min-w-[36px] lg:min-h-0 lg:min-w-0 items-center justify-center rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer"
+                    className="flex min-h-[40px] min-w-[40px] lg:min-h-[28px] lg:min-w-[28px] items-center justify-center rounded-[6px] text-[#4B5563] hover:bg-white hover:text-[#111827] transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
                     title="Nhân bản trang"
                     aria-label="Nhân bản trang"
                   >
-                    <Copy className="h-3.5 w-3.5" />
+                    <Copy className="h-[18px] w-[18px] lg:h-[15px] lg:w-[15px]" strokeWidth={1.75} />
                   </button>
                 </div>
                 <button
@@ -230,11 +239,11 @@ export const PageSidebar: React.FC<PageSidebarProps> = ({
                     e.stopPropagation();
                     onDeletePage(page.id);
                   }}
-                  className="flex min-h-[36px] min-w-[36px] lg:min-h-0 lg:min-w-0 items-center justify-center rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-slate-400 cursor-pointer"
+                  className="flex min-h-[40px] min-w-[40px] lg:min-h-[28px] lg:min-w-[28px] items-center justify-center rounded-[6px] text-[#4B5563] hover:bg-red-50 hover:text-[#DC2626] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#4B5563] transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626]"
                   title="Xóa trang này"
                   aria-label="Xóa trang"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
+                  <Trash2 className="h-[18px] w-[18px] lg:h-[15px] lg:w-[15px]" strokeWidth={1.75} />
                 </button>
               </div>
             </div>
